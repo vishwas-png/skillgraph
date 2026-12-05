@@ -183,6 +183,7 @@ Also:
 - Add a **Reading order** for the stage: the files to read, in order, starting from the entry point.
 - Update the **Progress log** at the top.
 - Never delete my notes (the "My notes" sections).
+- **Rebuild the PDF copy** after LEARNING.md is updated: `python scripts/build_learning_pdf.py` → `docs/LEARNING.pdf` (cover, contents, bookmarks, page numbers). Open a few pages to check tables and code-map entries render, then commit the PDF with the stage. LEARNING.md stays the source; the PDF is generated, never edited by hand.
 
 Keep the guide **practical**: short sentences, no filler. Every claim should point to a file or function.
 
@@ -196,7 +197,7 @@ Built: <3–6 bullets>
 Run it: <exact commands>
 Tests: <passed/failed counts>
 Read in this order: <files>
-Guide updated: LEARNING.md → Stage <n> (<k> code-map entries)
+Guide updated: LEARNING.md → Stage <n> (<k> code-map entries) · docs/LEARNING.pdf rebuilt (<pages> pages)
 Most likely interview questions from this stage: <3>
 Type NEXT to continue.
 ```

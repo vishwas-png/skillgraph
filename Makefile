@@ -2,7 +2,7 @@
 # Windows: `make` is not in Git Bash by default. Install it (`winget install ezwinports.make`)
 # or run the command shown after each target directly.
 
-.PHONY: db graph down check logs
+.PHONY: db graph down check logs guide-pdf
 
 db:        ## start Postgres only (~512 MB)
 	docker compose up -d --wait
@@ -18,3 +18,6 @@ check:     ## Stage 0: apply the schema to a throwaway DB and run the schema tes
 
 logs:
 	docker compose --profile graph logs -f --tail=50
+
+guide-pdf: ## rebuild docs/LEARNING.pdf from LEARNING.md (needs: pip install -r scripts/requirements-docs.txt + Chrome/Edge)
+	python scripts/build_learning_pdf.py

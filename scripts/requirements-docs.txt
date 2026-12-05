@@ -1,0 +1,2 @@
+# requirements-docs.txt — only for scripts/build_learning_pdf.py (LEARNING.md -> PDF). Not needed by the app.
+markdown>=3.6
