@@ -2,7 +2,7 @@
 
 Match a resume to a job description. An LLM extracts skills as schema-validated JSON, a Neo4j skill graph gives partial credit for related skills, and a deterministic formula in code computes the score. The LLM only explains it.
 
-> **Status:** Stage 0 (design) done. The API, ML service and frontend arrive in Stages 1–4. See `LEARNING.md` → Progress log.
+> **Status:** Stage 1 done (Express API, JWT auth, Postgres). See `LEARNING.md` → Progress log.
 
 ## Architecture
 
@@ -49,4 +49,15 @@ services/ml/   FastAPI skill extraction + classifier (Stages 2, 7)
 docs/          architecture, data model, API, ADRs, interview prep
 infra/         container init scripts
 scripts/       dev/check scripts
+```
+
+## API (Stage 1)
+
+```bash
+cp .env.example .env            # then set JWT_SECRET (see the comment in the file)
+docker compose up -d --wait     # Postgres
+cd apps/api && npm install
+npm run migrate                 # applies migrations/ to DATABASE_URL
+npm run dev                     # http://localhost:4000  (try GET /health)
+npm test                        # unit + integration tests (uses the skillgraph_test DB)
 ```

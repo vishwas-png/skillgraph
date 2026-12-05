@@ -1,0 +1,21 @@
+{
+  // tsconfig.json — type-checking for src AND tests (used by `npm run typecheck` and the editor).
+  // tsconfig.build.json narrows this to src/ for the production build.
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": false,
+    "noImplicitOverride": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "resolveJsonModule": true,
+    "verbatimModuleSyntax": true,
+    "types": ["node"],
+    "outDir": "dist",
+    "rootDir": "."
+  },
+  "include": ["src", "tests", "vitest.config.ts"]
+}

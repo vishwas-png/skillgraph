@@ -36,6 +36,7 @@
 | Date (IST) | Stage | Status | Weak areas to revisit |
 |---|---|---|---|
 | Dec 3–5 | 0 | done: `stage0-check.sh` 23 passed, 0 failed (20 Postgres + 3 Neo4j); committed | |
+| Dec 6 | 1 | done: 35 tests passed, 0 failed (unit + integration vs real Postgres); typecheck/lint clean | |
 
 ---
 
@@ -495,17 +496,25 @@ So Stage 7 isn't all new in the last week. One topic per day, in order:
 - Testing: unit vs integration, supertest, test DB setup/teardown
 
 ### Decisions
-
 | Decision | Why | Alternatives rejected and why |
 |---|---|---|
-| Express | Minimal, very common, makes middleware explicit (good for learning). | NestJS: more structure but lots of magic to learn in 2 days. Fastify: faster, but less common in interviews. |
-| TypeScript strict | Catches bugs early; interviewers like typed backends. | Plain JS: faster to start, weaker guarantees. |
-| JWT access tokens (short expiry) | Stateless; any API instance can verify; easy with a separate frontend. | Server sessions: easier revocation, needs a session store (Redis). Valid choice; know the trade-off. |
-| bcrypt for passwords | Slow by design, salted, standard. | SHA-256: too fast → brute-forceable. argon2: stronger/newer, also a fine answer. |
-| zod for validation | Types inferred from schema; one source for runtime + compile-time types. | Joi / express-validator: no TS type inference. |
-| Raw SQL with `pg` or a light query builder (decide in session) | You learn real SQL and joins. | Heavy ORM: hides SQL you'll be asked about. Prisma: great DX, a fine pick if you still write some raw SQL. |
-| Layered folders (routes → controllers → services → db) | Separation of concerns; services are testable without HTTP. | Everything in route files: quick but messy. |
-| Scope every query by `user_id` | Prevents one user reading another's data (IDOR). | Trust the id in the URL: classic security bug. |
+| Express 5 | Minimal, very common, makes middleware explicit (good for learning). Express 5 forwards errors from `async` handlers to the error handler by itself, so no `asyncHandler` wrapper. | NestJS: more structure but lots of magic to learn in 2 days. Fastify: faster, but less common in interviews. Express 4: needs a wrapper or `try/catch` in every async route. |
+| TypeScript strict + `noUncheckedIndexedAccess` | Catches bugs early. `rows[0]` is typed `T \| undefined`, so "no row found" can't be forgotten. | Plain JS: weaker guarantees. Non-strict TS: `any` leaks everywhere. |
+| JWT access tokens, HS256, 1 h expiry, algorithm pinned on verify | Stateless: any API instance can verify with the shared secret. Pinning `algorithms: ["HS256"]` blocks alg-confusion and `alg: none` tokens (tested in `jwt.test.ts`). | Server sessions: easy revocation, but needs a session store (Redis). RS256: needed only when *other* services verify tokens without holding the signing key. 15 min expiry: needs refresh tokens to be usable, which is more code; 1 h is a compromise (see the revocation interview question). |
+| bcrypt, cost 12 (4 in tests), 72-byte password cap | Slow by design and salted. Cost is configurable (`BCRYPT_ROUNDS`). Passwords over 72 bytes are rejected because bcrypt silently ignores the rest. | SHA-256: billions of guesses per second on a GPU. argon2: stronger and newer, also a fine answer; bcrypt is what the stack table asked for. |
+| Same 401 for unknown email and wrong password, plus a dummy bcrypt compare | Blocks user enumeration by message **and** by timing. | A "no such user" message: tells attackers which emails are registered. |
+| Duplicate email → catch Postgres `23505` → 409 | The UNIQUE constraint is atomic. `auth.test.ts` fires 3 parallel registrations and exactly one wins. | Check-then-insert: race condition (both requests see "free"). |
+| zod 4 at the edge, via one `parse(schema, value)` helper | Types are inferred from the schema; one helper gives every route the same 400 shape. | Validation middleware that mutates `req.body`: hides the typed result. Joi / express-validator: no type inference. |
+| Raw SQL with `pg`, parameterised (`$1`), no ORM | You learn and can defend real SQL. Parameters are sent separately from the SQL text, so input is never parsed as SQL. | Prisma / TypeORM: hides the SQL interviewers ask about. Knex: fine, but one more thing to learn. |
+| Bulk insert with `unnest($1::bigint[], …)` | One round trip for N skills. | One INSERT per skill: N round trips inside a transaction. |
+| Layers: routes → services → db (no controllers) | Routes do HTTP (parse, status codes); services hold logic and SQL with no `req`/`res`. A separate controller layer would just forward calls. | Everything in route files: hard to test. Routes → controllers → services → repositories: too many layers for this size. |
+| Scope every query by `user_id`; other users' rows → 404 | No IDOR. 404 doesn't even reveal that the id exists. | Trust the id in the URL: the classic IDOR bug. 403: confirms the id is real. |
+| Dependency injection: `createApp({ config, db })` | Tests build the real app with the test DB (and later a fake ML client / graph). No global singletons to mock. | Importing a global pool: tests would need module mocking. |
+| Tiny own migration runner (`schema_migrations`, one transaction per file, advisory lock) | ~60 lines you can explain fully; Postgres DDL is transactional, so a failed file leaves nothing behind. The advisory lock stops two containers migrating at once. | node-pg-migrate / Knex migrations / Prisma Migrate: fine tools, but they add a dependency for something this small. |
+| Hand-rolled JSON logger (`logger.ts`) | One line of JSON per event, with the request id; ~15 lines. | pino: faster and more features; worth it at scale and a one-file swap later. |
+| Integration tests against a real Postgres (`skillgraph_test`), files run one at a time | Catches real SQL mistakes (types, constraints, cascades). `globalSetup` drops and re-migrates the schema each run, with a guard that the DB name ends in `_test`. | Mocking `pg`: tests the mock, not the SQL. Testcontainers: great, but slower to start on this laptop. |
+| Tests reset with `DELETE`, not `TRUNCATE` | Measured 5 ms vs 4.4 s per reset on Docker Desktop (see What broke #1). | TRUNCATE: the usual advice, but slow here because it recreates and fsyncs table files. |
+
 
 ### Search / ask-an-AI queries
 - `express middleware order explained error handling middleware`
@@ -532,12 +541,289 @@ So Stage 7 isn't all new in the last week. One topic per day, in order:
 8. **What index would you add for "list my resumes" and why?** (`resumes(user_id, created_at desc)`.)
 
 ### Code map (Claude Code fills this in)
-_Expected entries:_ `app.ts` (middleware order), `index.ts` (startup and graceful shutdown), `config.ts`, `requestId`, `requireAuth` + `signToken`, `validateBody`, `errorHandler` + `AppError`, `withTransaction` + the pool, the migration runner, `register`/`login`, the resume and job routes and services, the auth integration test.
+#### `createApp()` — `apps/api/src/app.ts`
+**What it does:** Builds the Express app from its dependencies (`config`, `db`) and returns it without listening. Tests call it directly with supertest; `index.ts` adds the network.
+**How it works:**
+1. `app.disable("x-powered-by")` hides the framework header.
+2. `requestId`: every request gets an id first, so later logs and errors can include it.
+3. `cors({ origin, exposedHeaders: ["X-Request-Id"] })`: answers browser preflights before auth runs, and lets the frontend read the request id.
+4. `express.json({ limit: "1mb" })`: parses JSON bodies with a size cap.
+5. Public routes (`/health`, `/auth`), then protected routers mounted behind `requireAuth` (`/me`, `/resumes`, `/jobs`).
+6. `notFoundHandler` (no route matched), then `errorHandler` last.
+**Why this way:** Middleware runs top to bottom, so the order *is* the behaviour. Building the app in a function (instead of at import time) means each test can build a fresh app with the test DB.
+**Not chosen:** One global `requireAuth`, then a list of public exceptions: easy to forget an exception, or to forget to protect a new route. Doing CORS inside each route: preflight requests would hit auth and fail.
+**Read the code and answer:**
+1. Which routes can be reached without a token?
+2. What if `errorHandler` were registered before the routers?
+3. "Walk me through your middleware order and why it matters."
+<details><summary>Answers</summary>
 
-_(entries go here)_
+1. `GET /health`, `POST /auth/register`, `POST /auth/login`. Everything else is mounted with `auth` in front.
+2. It would never run for route errors: Express only passes an error to error handlers registered *after* the place it was thrown. Errors would fall through to Express's default handler (an HTML page with a stack trace in development).
+3. Request id first (logging), CORS (preflights must not need auth), body parser with a size limit, public then protected routes, 404, error handler last so it catches everything above it.
+</details>
+
+**Search these:** `express middleware order explained error handling middleware`, `express 5 async error handling`, `CORS preflight request explained`, `express app factory pattern for testing supertest`
+
+#### `index.ts` (startup + graceful shutdown) — `apps/api/src/index.ts`
+**What it does:** The process entry point. Loads config, creates the pool, builds the app, listens on `API_PORT`, and shuts down cleanly on SIGTERM/SIGINT.
+**How it works:**
+1. `loadConfig()` throws immediately if the env is invalid, so the process never starts half-configured.
+2. `app.listen(...)` starts the HTTP server.
+3. On SIGTERM: `server.close()` stops new connections and waits for in-flight requests, then `db.end()` closes the pool and the process exits 0.
+4. A 10 s `setTimeout(...).unref()` force-exits if something hangs. `unref()` means the timer itself doesn't keep the process alive.
+**Why this way:** Docker and Kubernetes send SIGTERM, wait (10 s by default in Docker), then SIGKILL. Handling SIGTERM means a deploy doesn't cut requests in half.
+**Not chosen:** `process.exit()` straight away: in-flight requests fail and transactions are left for the DB to clean up.
+**Read the code and answer:**
+1. What happens if SIGTERM arrives twice?
+2. What if you removed `.unref()` from the safety timer?
+3. "How does your service shut down during a deploy?"
+<details><summary>Answers</summary>
+
+1. The `shuttingDown` flag makes the second call return immediately.
+2. On a clean shutdown it wouldn't matter (we call `process.exit(0)`). But in general a ref'd timer keeps the event loop alive, which can delay a natural exit by 10 s.
+3. Stop accepting connections, let in-flight requests finish, close the DB pool, exit. A hard timeout covers anything stuck. (Note: Windows doesn't really deliver SIGTERM, so this matters in Docker/Linux.)
+</details>
+
+**Search these:** `node graceful shutdown SIGTERM express`, `docker stop SIGTERM SIGKILL grace period`, `node timer unref explained`
+
+#### `loadConfig()` — `apps/api/src/config.ts`
+**What it does:** Reads environment variables once, validates and converts them with zod, and returns a typed `Config`. Invalid config → one error that lists every problem.
+**How it works:**
+1. A zod object with one field per variable: `z.coerce.number()` turns `"4000"` into `4000`; `.default()` fills optional ones.
+2. `JWT_SECRET` must be ≥ 32 chars; `BCRYPT_ROUNDS` must be 4–15.
+3. `safeParse`, then join all issues into one readable error.
+**Why this way:** "Fail fast": a missing secret crashes at startup with a clear message, not at the first login. The rest of the code uses `config.API_PORT` (a number), never `process.env.X` (a string or undefined).
+**Not chosen:** Reading `process.env` all over the code: typos become `undefined` at runtime. dotenv-safe / envalid: same idea, one more dependency (we already have zod).
+**Read the code and answer:**
+1. What is `BCRYPT_ROUNDS` if the variable isn't set?
+2. What if `JWT_SECRET` were allowed to be 6 characters?
+3. "How do you manage configuration and secrets?"
+<details><summary>Answers</summary>
+
+1. 12 (the default). Tests pass 4.
+2. HS256 with a short secret can be brute-forced offline from one captured token. Then anyone can mint tokens for any user.
+3. 12-factor style: config comes from env vars, validated once at startup. `.env` locally (git-ignored), `.env.example` documents every variable, real secrets come from the platform (GitHub Secrets / K8s Secrets).
+</details>
+
+**Search these:** `12 factor app config`, `zod coerce environment variables`, `fail fast configuration validation`
+
+#### `requestId` + `logger` — `apps/api/src/middleware/requestId.ts`, `apps/api/src/logger.ts`
+**What it does:** Gives every request an id (reusing a safe incoming `X-Request-Id`), returns it in the response header, and logs one JSON line per request with method, path, status and duration.
+**How it works:**
+1. If the incoming header matches `^[A-Za-z0-9._-]{1,64}$`, reuse it; otherwise `randomUUID()`.
+2. `res.setHeader("X-Request-Id", ...)`.
+3. On `res.on("finish")`, log `{requestId, method, path (no query string), status, ms}`.
+4. `logger.ts` writes `JSON.stringify({time, level, msg, ...fields})`, and stays quiet in tests except for errors.
+**Why this way:** With one id per request you can grep one user action across the API and (Stage 2) the ML service. JSON lines can be searched and filtered by log tools.
+**Not chosen:** Trusting any incoming header: lets a client inject fake log lines. Logging the full URL: query strings can contain personal data. pino: better at scale, more to learn now.
+**Read the code and answer:**
+1. Why is the query string stripped from the logged path?
+2. What if the request id were set *after* the routes?
+3. "How would you debug one failing request in production?"
+<details><summary>Answers</summary>
+
+1. Query strings can hold emails, tokens or search terms. Logs are widely readable and kept long, so they shouldn't contain personal data.
+2. Route logs and error responses would have no id, so you couldn't connect a user's error report to the server logs.
+3. Get the `X-Request-Id` from the response (or from the error body: 500s include it), then search the logs of every service for that id.
+</details>
+
+**Search these:** `structured logging json why`, `correlation id microservices logging`, `log injection attack`
+
+#### `AppError` + `errorHandler` — `apps/api/src/errors.ts`, `apps/api/src/middleware/errorHandler.ts`
+**What it does:** `AppError(status, code, message, details)` is the only error we throw on purpose. `errorHandler` turns any error into `{ error: { code, message, details } }`.
+**How it works:**
+1. `toAppError(err)`: an `AppError` passes through; body-parser errors (`type: "entity.parse.failed"` → 400, `"entity.too.large"` → 413) and multer errors (file too big → 413) are mapped.
+2. Known error → its status and body (5xx ones are also logged).
+3. Unknown error → logged with its stack, and the client gets a generic 500 `INTERNAL` with only the request id.
+4. `notFoundHandler` gives unknown routes the same shape.
+**Why this way:** Clients (the frontend) handle exactly one error shape. Stack traces never leave the server (they reveal file paths, library versions, sometimes data).
+**Not chosen:** Each route sending its own error JSON: shapes drift. Sending `err.message` for unknown errors: may leak SQL or internal details (tested: "secret internal detail" never appears in the response).
+**Read the code and answer:**
+1. Why does the handler have an unused `_next` parameter?
+2. What would the client see if a SQL syntax error happened in a service?
+3. "How do you handle errors in your API?"
+<details><summary>Answers</summary>
+
+1. Express identifies error middleware by its 4-argument signature. Remove `_next` and Express treats it as normal middleware.
+2. 500 `{ code: "INTERNAL", message: "Internal server error", details: { requestId } }`. The SQL error and stack are only in the server log.
+3. Expected errors are `AppError`s with a status and code; validation happens at the edge with zod; one handler formats everything; unknown errors become a logged, generic 500.
+</details>
+
+**Search these:** `express error handling middleware 4 arguments`, `api error response format best practices`, `why not expose stack traces in production`
+
+#### `parse()` (validation at the edge) — `apps/api/src/middleware/validate.ts`, `apps/api/src/routes/params.ts`
+**What it does:** `parse(schema, value, what)` validates untrusted input with zod. Success → typed data. Failure → 400 `VALIDATION_ERROR` with `details: [{path, message}]`.
+**How it works:**
+1. `schema.safeParse(value)`.
+2. On failure, map each zod issue to `{ path: "email", message: "Invalid email" }`.
+3. `idParam = z.object({ id: z.uuid() })` is shared by every `/:id` route.
+**Why this way:** Bad input stops at the door, and the rest of the code works with typed, trusted values. Checking UUIDs first means Postgres never sees `"abc"` (it would throw `invalid input syntax for type uuid`, which would become a 500).
+**Not chosen:** Validating inside services: services would need to know about HTTP status codes. A middleware that overwrites `req.body`: the parsed type is lost to TypeScript.
+**Read the code and answer:**
+1. What does `GET /resumes/123` return, and does any SQL run?
+2. What if the email schema didn't lowercase before validating?
+3. "Why validate at the edge?"
+<details><summary>Answers</summary>
+
+1. 400 with `details[0].path = "id"`. No SQL runs: `parse` throws before the service is called.
+2. "A@x.com" would pass zod but fail the DB CHECK `email = lower(email)` → 500. With the lowercase step, both spellings map to one account.
+3. One place decides what's valid; everything after can trust its input types; attackers get clear 400s instead of probing internal errors.
+</details>
+
+**Search these:** `zod schema validation express typescript`, `validate input at the boundary`, `zod transform vs refine`
+
+#### `signToken` / `verifyToken` / `requireAuth` — `apps/api/src/auth/jwt.ts`, `apps/api/src/middleware/requireAuth.ts`
+**What it does:** `signToken(userId)` makes an HS256 JWT with `sub = userId` and an expiry. `verifyToken` returns the user id or throws 401 "Token expired" / "Invalid token". `requireAuth` reads `Authorization: Bearer <jwt>` and sets `req.userId`.
+**How it works:**
+1. `jwt.sign({}, secret, { algorithm: "HS256", subject: userId, expiresIn })`.
+2. `jwt.verify(token, secret, { algorithms: ["HS256"] })`: the algorithm is **pinned**.
+3. `TokenExpiredError` → "Token expired"; anything else → "Invalid token".
+4. `requireAuth`: no `Bearer` header → 401 "Missing bearer token"; otherwise `req.userId = verifyToken(...)`.
+**Why this way:** Stateless: verifying needs only the secret, no DB lookup. Pinning the algorithm blocks `alg: none` and algorithm-confusion attacks (both tested in `jwt.test.ts`). Telling "expired" apart from "invalid" lets the frontend send the user to login.
+**Not chosen:** Sessions in Redis: easy revocation, but another service. Putting email/roles in the token: the payload is only base64, anyone can read it, and it goes stale.
+**Read the code and answer:**
+1. Which test proves a token signed with HS512 and the *right* secret is rejected?
+2. What if `algorithms: ["HS256"]` were removed from `verify`?
+3. "How does JWT auth work, and how would you revoke a token?"
+<details><summary>Answers</summary>
+
+1. `tests/unit/jwt.test.ts` → "rejects HS512 even with the right secret, because the algorithm is pinned".
+2. The library would accept algorithms listed in the token's own header. With some libraries/configs that allows `alg: none` or HS/RS confusion, i.e. forged tokens.
+3. Login → server signs `{sub, exp}` with a secret → client sends `Bearer <token>` → server checks the signature and `exp`. To revoke: keep expiry short and add refresh tokens stored server-side (revoke = delete the refresh token), or keep a denylist of token ids (`jti`) until they expire, or bump a per-user "token version" checked on each request.
+</details>
+
+**Search these:** `jwt explained header payload signature`, `jwt alg none attack`, `how to revoke jwt tokens refresh token rotation`, `jwt vs session authentication pros cons`
+
+#### `register()` / `login()` — `apps/api/src/services/authService.ts`, `apps/api/src/routes/auth.ts`
+**What it does:** `register` hashes the password with bcrypt and inserts the user; a duplicate email becomes 409. `login` checks the password and returns the public user; the route then signs a token.
+**How it works:**
+1. Route: zod trims + lowercases the email; password 8 chars to 72 **bytes**.
+2. `register`: `bcrypt.hash(password, rounds)` → `INSERT ... RETURNING`. On SQLSTATE `23505` → `409 EMAIL_TAKEN`.
+3. `login`: `SELECT` by email. No user → still run `bcrypt.compare` against a dummy hash, then throw. Wrong password → the same `401 INVALID_CREDENTIALS`.
+4. `toPublic()` strips `password_hash` from what's returned.
+**Why this way:** No check-then-insert race (a test fires 3 parallel registrations → `[201, 409, 409]`). Same message *and* similar timing for "no user" and "wrong password", so emails can't be enumerated.
+**Not chosen:** `SELECT` first to see if the email exists: two requests can both pass the check. Different error messages: user enumeration. SHA-256: far too fast for passwords.
+**Read the code and answer:**
+1. Why does `login` call `bcrypt.compare` even when the user doesn't exist?
+2. What if the 72-byte check counted characters instead of bytes?
+3. "Why bcrypt and not SHA-256? What is a salt?"
+<details><summary>Answers</summary>
+
+1. Timing: without it, "unknown email" answers in ~1 ms and "wrong password" in ~250 ms, which tells an attacker which emails are registered.
+2. "é" is 2 bytes, so 37 "é" = 74 bytes would pass, and bcrypt would silently ignore the last 2 bytes. Two different passwords could then both work.
+3. bcrypt is deliberately slow (cost factor) and salted. A salt is random data stored with each hash, so identical passwords get different hashes and precomputed (rainbow) tables don't work. SHA-256 is designed to be fast, so a GPU can try billions of guesses per second.
+</details>
+
+**Search these:** `bcrypt salt cost factor why slow hashing`, `user enumeration login error message`, `timing attack login`, `bcrypt 72 byte limit`, `postgres unique constraint race condition insert`
+
+#### `createPool()` / `withTransaction()` — `apps/api/src/db/pool.ts`
+**What it does:** `createPool` makes a `pg.Pool` with a max of 10 connections and timeouts. `withTransaction(db, fn)` runs `fn` between `BEGIN` and `COMMIT` on one connection, and rolls back on any error.
+**How it works:**
+1. Pool options: `max: 10`, `connectionTimeoutMillis: 5000` (don't hang if the DB is down), `statement_timeout: 10000` (a server-side cap per query).
+2. `pool.on("error")` logs instead of crashing when an idle connection dies.
+3. `withTransaction`: `connect()` → `BEGIN` → `fn(client)` → `COMMIT`; on error `ROLLBACK` and rethrow; `finally` always calls `release()`.
+4. `pgErrorCode(err)` reads the SQLSTATE safely.
+**Why this way:** All queries in a transaction must use the **same** connection, which is why `fn` gets `tx`, not the pool. Releasing in `finally` means no code path can leak a connection.
+**Not chosen:** `new Client()` per request: a TCP + auth handshake every time. Calling `pool.query("BEGIN")`: each `pool.query` may use a different connection, so BEGIN and COMMIT would land on different ones.
+**Read the code and answer:**
+1. What happens to the connection if `fn` throws?
+2. What breaks if you remove the `finally` block?
+3. "Why use a connection pool? How big should it be?"
+<details><summary>Answers</summary>
+
+1. `ROLLBACK` runs (errors from it are ignored, since the connection may be broken), the error is rethrown, and `finally` returns the connection to the pool.
+2. Every call leaks one connection. After 10 calls the pool is empty, and every request waits 5 s and then fails with a connection timeout.
+3. Opening a Postgres connection is expensive (a process per connection on the server, TCP + auth). A pool reuses a few. Size: enough for concurrent queries, but the sum across all app instances must stay under the DB's `max_connections` (50 here).
+</details>
+
+**Search these:** `node pg connection pool explained`, `postgres transaction same connection pool`, `postgres statement_timeout`, `postgres max_connections pool size`
+
+#### `runMigrations()` — `apps/api/src/db/migrate.ts`
+**What it does:** Applies `migrations/NNN_*.sql` files in name order. Each file runs in its own transaction and is recorded in `schema_migrations`, so it never runs twice. `npm run migrate` runs it against `DATABASE_URL`.
+**How it works:**
+1. `CREATE TABLE IF NOT EXISTS schema_migrations (filename PK, applied_at)`.
+2. List files matching `^\d+_.+\.sql$`, sorted (zero-padded names = numeric order).
+3. Take `pg_advisory_lock(727001)` on one connection, so two runners can't migrate at the same time.
+4. For each file not in `schema_migrations`: `withTransaction` → run the SQL → insert the filename.
+5. Unlock and release in `finally`.
+6. The CLI block at the bottom runs only when the file is executed directly (not when tests import it).
+**Why this way:** Postgres DDL is transactional, so a failing file leaves no half-applied schema, and fixing + rerunning is safe. `migrate.test.ts` checks a second run applies nothing.
+**Not chosen:** Running `001_init.sql` by hand: no record of what ran where. Migration libraries: fine, but more to learn than these ~60 lines. Down-migrations: we fix forward with a new numbered file.
+**Read the code and answer:**
+1. Where is the list of applied files stored, and what's its primary key?
+2. What if two API containers ran migrations at the same moment without the advisory lock?
+3. "How do you change the database schema safely?"
+<details><summary>Answers</summary>
+
+1. `schema_migrations`, primary key `filename`.
+2. Both could read "001 not applied" and run it. One would fail on "table already exists" (or worse, a data migration could run twice).
+3. Versioned SQL files in git, applied in order, each in a transaction, recorded in a table. Never edit an applied file; add a new one. For big tables, prefer backward-compatible steps (add a nullable column, backfill, then add constraints).
+</details>
+
+**Search these:** `database migrations explained versioned schema`, `postgres transactional ddl`, `postgres advisory lock example`, `expand and contract migration pattern`
+
+#### Resume + job services — `apps/api/src/services/resumeService.ts`, `jobService.ts`, `skills.ts`
+**What it does:** CRUD for resumes and jobs. Create saves the document, its skills and a `graph_outbox` row in one transaction. List/get/delete are always scoped by `user_id`.
+**How it works:**
+1. `createResume`: `withTransaction` → `INSERT INTO resumes ... RETURNING` → `upsertSkillIds(names)` → one `INSERT INTO resume_skills ... SELECT $1, * FROM unnest(...)` → `enqueueGraphSync("resume", id)`.
+2. `upsertSkillIds`: `INSERT ... ON CONFLICT (name) DO NOTHING`, then `SELECT id, name ... WHERE name = ANY($1)` → a name→id map. Two queries for any number of skills.
+3. `listResumes`: `WHERE user_id = $1 ORDER BY created_at DESC LIMIT/OFFSET`, plus a skill-count subquery.
+4. `getResume`: `WHERE id = $1 AND user_id = $2`; no row → 404 (whether it doesn't exist or isn't yours).
+5. `deleteResume`: `DELETE ... WHERE id AND user_id` → `rowCount === 0` → 404; else enqueue an outbox row so the worker removes the graph node.
+6. `numeric` years come back from `pg` as strings; `skillsOf` converts them with `Number()`.
+**Why this way:** Every query carries `user_id`, so IDOR is impossible by construction. `unnest` makes bulk inserts one round trip. The outbox row commits with the data (transactional outbox).
+**Not chosen:** `SELECT` the resume, then check `row.user_id === req.userId` in code: works, but one forgotten check is a data leak; putting it in the `WHERE` is harder to forget. A loop of INSERTs: N round trips.
+**Read the code and answer:**
+1. What does Bob get when he deletes Alice's resume, and is anything written to `graph_outbox`?
+2. What if `upsertSkillIds` used `ON CONFLICT DO NOTHING RETURNING id` only (no second SELECT)?
+3. "How do you prevent IDOR in your API?"
+<details><summary>Answers</summary>
+
+1. 404, and nothing is written: the `DELETE` matches 0 rows, so we throw before `enqueueGraphSync`, and the transaction rolls back.
+2. `RETURNING` only returns rows that were actually inserted. Skills that already existed would be missing from the map, and their `resume_skills` rows would get a `null` skill_id → NOT NULL error.
+3. Every query filters by the authenticated `user_id` from the token, never by anything the client says about ownership. Another user's id gives 404. And the DB has composite FKs so a match can't mix two users' data (Stage 0).
+</details>
+
+**Search these:** `IDOR vulnerability example`, `postgres unnest bulk insert`, `postgres insert on conflict do nothing returning`, `limit offset vs keyset pagination`
+
+#### Test setup — `apps/api/tests/helpers.ts`, `tests/globalSetup.ts`, `tests/integration/*.test.ts`
+**What it does:** Runs the real app against a real Postgres test database. `globalSetup` wipes and re-migrates `skillgraph_test` once per run; `resetDb` empties tables before each test; `signUp`/`bearer` make authenticated requests short.
+**How it works:**
+1. `globalSetup`: refuses to run unless the DB name ends with `_test`, then `DROP SCHEMA public CASCADE; CREATE SCHEMA public;` and `runMigrations`.
+2. `testConfig()` builds a config with `BCRYPT_ROUNDS=4` and a fixed test secret.
+3. `resetDb`: `DELETE FROM users` (cascades), `skills`, `graph_outbox`.
+4. `vitest.config.ts`: `fileParallelism: false`, because all files share one database.
+5. Tests use supertest: `request(app).post(...).set(bearer(token)).send(...)`, with no network port.
+**Why this way:** Integration tests catch real SQL, constraint and cascade bugs that mocks hide. The `_test` guard makes it impossible to wipe the dev database by mistake.
+**Not chosen:** Mocking `pg`: you'd be testing your mock. Running test files in parallel: one file's `resetDb` would delete another file's data mid-test. Testcontainers: starts a fresh DB per run, cleaner but slower here.
+**Read the code and answer:**
+1. Which test proves two simultaneous registrations can't both succeed?
+2. What if `fileParallelism` were `true`?
+3. "How do you test an endpoint that needs auth?"
+<details><summary>Answers</summary>
+
+1. `auth.test.ts` → "lets exactly one of two simultaneous registrations win" (3 parallel requests → `[201, 409, 409]`).
+2. Random failures: file A's `beforeEach(resetDb)` would delete users that file B just created.
+3. Register a user through the real endpoint (`signUp`), take the returned token, and send it as `Authorization: Bearer <token>`. Separate tests cover missing, expired and forged tokens.
+</details>
+
+**Search these:** `integration testing with real database vs mocks`, `supertest express testing tutorial`, `vitest globalSetup`, `test isolation database cleanup strategies`
+
 
 ### Reading order
-_(Claude Code fills this in: files to open, in order, starting from the entry point)_
+1. `apps/api/src/index.ts`: the entry point (config → pool → app → listen → shutdown)
+2. `apps/api/src/config.ts`, then `src/deps.ts`
+3. `apps/api/src/app.ts`: the middleware order (keep this open while reading the rest)
+4. `src/middleware/requestId.ts` → `src/logger.ts`
+5. `src/errors.ts` → `src/middleware/errorHandler.ts`
+6. `src/middleware/validate.ts` → `src/routes/params.ts`
+7. `src/routes/auth.ts` → `src/services/authService.ts` → `src/auth/jwt.ts` → `src/middleware/requireAuth.ts`
+8. `src/db/pool.ts` → `src/db/migrate.ts`
+9. `src/routes/resumes.ts` → `src/services/resumeService.ts` → `src/services/skills.ts` → `src/services/pagination.ts`
+10. `src/routes/jobs.ts` + `src/services/jobService.ts` (same pattern, read quickly) → `src/routes/me.ts`, `src/routes/health.ts`
+11. Tests: `tests/helpers.ts` → `tests/globalSetup.ts` → `tests/unit/jwt.test.ts` → `tests/integration/auth.test.ts` → `tests/integration/resumes.test.ts`
+
 
 ### Check yourself after reading
 - [ ] I can explain the middleware chain for `POST /resumes`
@@ -555,7 +841,12 @@ _(Claude Code fills this in: files to open, in order, starting from the entry po
 - Forget to release a pooled connection in a loop.
 
 ### What broke and how it was fixed
-_(Claude Code fills this in: symptom → cause → fix → lesson)_
+**1. The integration tests took 67 seconds for 35 tests**
+- **Symptom:** `npx vitest run` passed but took 67 s. A test that only checks "401 without a token" took 4 s.
+- **Cause:** The time was in `beforeEach(resetDb)`, not the tests. `resetDb` used `TRUNCATE … RESTART IDENTITY CASCADE`. TRUNCATE doesn't delete rows; it swaps in new empty files for each table and fsyncs them. Postgres runs inside Docker Desktop's WSL2 VM, where fsync to the virtual disk is slow. Measured directly: TRUNCATE 4,363 ms, `DELETE` 5 ms on the same (tiny) tables.
+- **Fix:** `tests/helpers.ts` → `resetDb` now runs `DELETE FROM users; DELETE FROM skills; DELETE FROM graph_outbox;`. Deleting users cascades to everything they own. The suite went from 67 s to ~17 s.
+- **Lesson:** Measure before optimising, and question "best practice" for your size: TRUNCATE wins on big tables, DELETE wins on the handful of rows a test creates. Finding the 4 s *outside* the test body (in a hook) was the key clue.
+
 
 ### My notes
 

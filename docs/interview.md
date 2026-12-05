@@ -9,6 +9,7 @@ _Added as they happen, built from the "What broke" entries in LEARNING.md. None 
 | # | Title | Stage | Situation → Task → Action → Result |
 |---|---|---|---|
 | 1 | Docker wouldn't start on my laptop | 0 | **S:** Docker Desktop failed with "WSL2 is unable to start", so I couldn't run the DBs to verify the schema. **T:** Get the local stack running without reinstalling everything. **A:** Read the error chain, then checked disk space (C: had 0 MB free; WSL's VM disk lives there) and the hypervisor (`HypervisorPresent = False`). I cleared package caches and turned on AMD SVM in the BIOS. **R:** Docker started, and the schema check passed (23/0). Lesson: check resources first, and I put memory limits and profiles in `compose.yaml` to keep the stack small. (LEARNING.md → Stage 0 → What broke #1) |
+| 2 | Test suite 4× faster | 1 | **S:** 35 API tests took 67 s; one test that never touches the DB took 4 s. **T:** Make the feedback loop fast without weakening the tests. **A:** Noticed the time was in the `beforeEach` hook, not the test. Timed `TRUNCATE` (4.4 s) vs `DELETE` (5 ms) on Postgres in Docker on Windows: TRUNCATE recreates and fsyncs table files, which is slow on the WSL2 virtual disk. Switched the reset to `DELETE` (cascading from users). **R:** 67 s → ~17 s, same coverage. (LEARNING.md → Stage 1 → What broke #1) |
 
 ## Standard questions
 
@@ -25,7 +26,8 @@ Determinism, auditability and prompt-injection resistance. The formula is a pure
 _To be written when Stage 2 is built._
 
 ### How does JWT auth work? How would you revoke a token? *(Stage 1)*
-_To be written when Stage 1 is built._
+Login checks the bcrypt hash, then the API signs `{sub: userId, exp}` with HS256 and a ≥32-char secret (`src/auth/jwt.ts`). The client sends `Authorization: Bearer <token>`. `requireAuth` verifies the signature and expiry **with the algorithm pinned** (`algorithms: ["HS256"]`, so `alg: none` and HS512 tokens are rejected: `tests/unit/jwt.test.ts`) and sets `req.userId`. Every query then filters by that id. Expired → 401 "Token expired"; anything else → 401 "Invalid token".
+Revocation: JWTs are valid until `exp`, which is the trade-off for being stateless. Options: (1) short access tokens + refresh tokens stored server-side (logout = delete the refresh token); (2) a denylist of token ids (`jti`) in Redis until they expire; (3) a `token_version` column on users, put in the token and checked per request (bump it to log out everywhere). Today we use a 1-hour expiry and no refresh tokens: a deliberate simplification.
 
 ### How do you test code that calls an LLM? *(ADR 005, Stage 2)*
 Every call goes through `LLMClient`. Tests use `FakeLLMClient` (deterministic, offline, free). Real-model quality is measured separately on a hand-labelled golden set.
