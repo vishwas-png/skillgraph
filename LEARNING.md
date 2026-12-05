@@ -450,7 +450,13 @@ So Stage 7 isn't all new in the last week. One topic per day, in order:
   1. Drive C: had **0 MB free**. WSL2 runs Docker inside a Linux VM whose disk is a `.vhdx` file on C: (`%LOCALAPPDATA%\Docker\wsl\disk\docker_data.vhdx`, 6.2 GB here). With no space it can't create or grow that file, so the VM can't start.
   2. **CPU virtualization (AMD SVM) was off in the BIOS.** Windows showed `HypervisorPresent = False`. WSL2 is a real VM, so it needs the hypervisor.
 - **Fix:** Cleared the npm cache, pip cache and Temp (C: went from 1.4 GB free to 6.2 GB). Turned on BIOS → Configuration → Virtualization Technology → Enabled (F10 at boot on this HP 15-db1xxx). After a reboot `HypervisorPresent = True`, and Docker started.
-- **Lesson:** Read the error chain to the bottom ("unable to start"), then check the boring things first: free disk, hypervisor on. `Get-PSDrive C` and `(Get-CimInstance Win32_ComputerSystem).HypervisorPresent` answer both in a second. Still to do: move Docker's disk image to D: (Docker Desktop → Settings → Resources → Advanced → Disk image location) so C: doesn't fill up again.
+- **Lesson:** Read the error chain to the bottom ("unable to start"), then check the boring things first: free disk, hypervisor on. `Get-PSDrive C` and `(Get-CimInstance Win32_ComputerSystem).HypervisorPresent` answer both in a second. Follow-up (Dec 6): moved Docker's disk image to D: (Settings → Resources → Advanced → Disk image location) so C: doesn't fill up again. See #3.
+
+**3. "Settings not applied" error, even though the disk move worked**
+- **Symptom:** While moving the disk image to D:, Docker Desktop said *"failed to unregister WSL docker-desktop distro: … There is no distribution with the supplied name"* and *"The previous value has been restored"*.
+- **Cause:** The error came from a cleanup step after the copy. Docker ran `wsl --unregister docker-desktop`, but the distro was already re-registered from the new location, so the old name wasn't found. The message claimed a rollback that never happened.
+- **Fix:** Nothing to fix. Checked the real state instead of trusting the dialog: `wsl -l -v` (docker-desktop running), the registry (`HKCU\…\Lxss` → `docker-desktop -> D:\DockerDesktopWSL\main`), the `.vhdx` files (7.86 GB on D:, none left on C:), and `docker volume ls` (both volumes present). Postgres and Neo4j came back healthy, with the `skillgraph` and `skillgraph_test` databases intact. C: went from 4.3 GB to 12.2 GB free.
+- **Lesson:** An error dialog describes what the tool *thinks* happened. Verify the actual state (files, registrations, data) before redoing a risky operation. Retrying the move blindly could have caused real damage.
 
 **2. First `docker compose up` took ~10 minutes** (not a bug, worth knowing)
 - **Symptom:** `docker compose --profile graph up -d --wait` hit a 10-minute timeout, then finished fine in the background.
