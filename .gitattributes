@@ -1,0 +1,7 @@
+# Normalise line endings. Shell scripts and SQL must stay LF even on Windows (core.autocrlf=true),
+# otherwise bash fails with "$'\r': command not found" inside Linux containers.
+* text=auto
+*.sh text eol=lf
+*.sql text eol=lf
+*.cypher text eol=lf
+Makefile text eol=lf

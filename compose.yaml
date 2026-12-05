@@ -1,0 +1,66 @@
+# compose.yaml — local infrastructure for SkillGraph.
+# Built for a 12 GB laptop: every service has a memory limit, and profiles let you start only what you need.
+#   docker compose up -d                    -> postgres only (no profile = always on)
+#   docker compose --profile graph up -d    -> + neo4j
+# Stage 5 adds the app services (ml, api, web) under the "app" profile; Stage 6 adds "search" (elasticsearch).
+# Budget for everything at once: postgres 512M + neo4j 1G + ml 768M + api 384M + web 512M ≈ 3.2 GB.
+
+name: skillgraph
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-skillgraph}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-skillgraph_dev}
+      POSTGRES_DB: ${POSTGRES_DB:-skillgraph}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # Runs once, on an empty volume: creates the separate test database used by integration tests.
+      - ./infra/postgres/init:/docker-entrypoint-initdb.d:ro
+    # Small-machine tuning. Defaults assume a dedicated server; these keep Postgres well under its limit.
+    command: ["postgres", "-c", "shared_buffers=128MB", "-c", "max_connections=50"]
+    healthcheck:
+      # pg_isready = "accepting connections", not just "process started".
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  neo4j:
+    image: neo4j:5-community
+    profiles: ["graph"]
+    environment:
+      # neo4j/<password>; Neo4j 5 requires at least 8 characters.
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:-skillgraph_dev}
+      # Neo4j sizes its heap from the HOST's RAM by default and would ignore the container limit.
+      # Pin heap + page cache so heap + pagecache + overhead fits inside 1G.
+      NEO4J_server_memory_heap_initial__size: 256m
+      NEO4J_server_memory_heap_max__size: 512m
+      NEO4J_server_memory_pagecache_size: 256m
+    ports:
+      - "${NEO4J_HTTP_PORT:-7474}:7474"   # browser UI
+      - "${NEO4J_BOLT_PORT:-7687}:7687"   # bolt protocol used by the driver
+    volumes:
+      - neo4jdata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "cypher-shell -u neo4j -p \"$${NEO4J_AUTH#neo4j/}\" 'RETURN 1' || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 30s   # JVM start-up; failures in this window don't count
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+
+# Named volumes: data survives `docker compose down` (only `down -v` deletes it).
+volumes:
+  pgdata:
+  neo4jdata:
