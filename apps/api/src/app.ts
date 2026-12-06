@@ -9,6 +9,7 @@ import { requireAuth } from "./middleware/requireAuth.js";
 import { authRouter } from "./routes/auth.js";
 import { healthRouter } from "./routes/health.js";
 import { jobsRouter } from "./routes/jobs.js";
+import { matchesRouter } from "./routes/matches.js";
 import { meRouter } from "./routes/me.js";
 import { resumesRouter } from "./routes/resumes.js";
 
@@ -39,6 +40,7 @@ export function createApp(deps: AppDeps): Express {
   app.use("/me", auth, meRouter(deps));
   app.use("/resumes", auth, resumesRouter(deps));
   app.use("/jobs", auth, jobsRouter(deps));
+  app.use("/matches", auth, matchesRouter(deps));
 
   // 5. nothing matched → 404 in our error shape; 6. error handler LAST (catches everything above)
   app.use(notFoundHandler);

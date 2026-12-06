@@ -1,0 +1,323 @@
+{
+  "_comment": "Curated RELATED_TO edges: weight = how much knowing one skill helps with the other (0..1]. Stored once per pair, queried in both directions. Names must be canonical (see services/ml/data/aliases.json). Seeded by `npm run seed` (idempotent).",
+  "edges": [
+    {
+      "a": "typescript",
+      "b": "javascript",
+      "weight": 0.8,
+      "why": "TS is a superset of JS"
+    },
+    {
+      "a": "node.js",
+      "b": "javascript",
+      "weight": 0.6,
+      "why": "same language, server side"
+    },
+    {
+      "a": "express",
+      "b": "node.js",
+      "weight": 0.7,
+      "why": "Express runs on Node"
+    },
+    {
+      "a": "next.js",
+      "b": "react",
+      "weight": 0.8,
+      "why": "Next.js is a React framework"
+    },
+    {
+      "a": "react",
+      "b": "vue",
+      "weight": 0.5,
+      "why": "component-based SPA frameworks"
+    },
+    {
+      "a": "react",
+      "b": "angular",
+      "weight": 0.4,
+      "why": "SPA frameworks, different style"
+    },
+    {
+      "a": "vue",
+      "b": "angular",
+      "weight": 0.4,
+      "why": "SPA frameworks"
+    },
+    {
+      "a": "react",
+      "b": "react native",
+      "weight": 0.6,
+      "why": "same model, different platform"
+    },
+    {
+      "a": "flutter",
+      "b": "react native",
+      "weight": 0.5,
+      "why": "cross-platform mobile"
+    },
+    {
+      "a": "android",
+      "b": "kotlin",
+      "weight": 0.6,
+      "why": "Kotlin is Android's main language"
+    },
+    {
+      "a": "ios",
+      "b": "swift",
+      "weight": 0.7,
+      "why": "Swift is iOS's main language"
+    },
+    {
+      "a": "html",
+      "b": "css",
+      "weight": 0.6,
+      "why": "always used together"
+    },
+    {
+      "a": "css",
+      "b": "tailwind css",
+      "weight": 0.7,
+      "why": "Tailwind is CSS utilities"
+    },
+    {
+      "a": "fastapi",
+      "b": "flask",
+      "weight": 0.6,
+      "why": "Python micro-frameworks"
+    },
+    {
+      "a": "flask",
+      "b": "django",
+      "weight": 0.6,
+      "why": "Python web frameworks"
+    },
+    {
+      "a": "fastapi",
+      "b": "python",
+      "weight": 0.5,
+      "why": "framework implies the language"
+    },
+    {
+      "a": "django",
+      "b": "python",
+      "weight": 0.5,
+      "why": "framework implies the language"
+    },
+    {
+      "a": "express",
+      "b": "fastapi",
+      "weight": 0.4,
+      "why": "REST API frameworks, different languages"
+    },
+    {
+      "a": "spring boot",
+      "b": "java",
+      "weight": 0.5,
+      "why": "framework implies the language"
+    },
+    {
+      "a": "java",
+      "b": "kotlin",
+      "weight": 0.7,
+      "why": "JVM languages, interoperable"
+    },
+    {
+      "a": "java",
+      "b": "scala",
+      "weight": 0.5,
+      "why": "JVM languages"
+    },
+    {
+      "a": "java",
+      "b": "c#",
+      "weight": 0.6,
+      "why": "similar OOP languages"
+    },
+    {
+      "a": "go",
+      "b": "rust",
+      "weight": 0.3,
+      "why": "compiled systems languages"
+    },
+    {
+      "a": "graphql",
+      "b": "rest api",
+      "weight": 0.5,
+      "why": "API design"
+    },
+    {
+      "a": "postgresql",
+      "b": "mysql",
+      "weight": 0.7,
+      "why": "relational databases"
+    },
+    {
+      "a": "postgresql",
+      "b": "sql",
+      "weight": 0.8,
+      "why": "Postgres is queried with SQL"
+    },
+    {
+      "a": "mysql",
+      "b": "sql",
+      "weight": 0.8,
+      "why": "MySQL is queried with SQL"
+    },
+    {
+      "a": "mongodb",
+      "b": "postgresql",
+      "weight": 0.3,
+      "why": "databases, different models"
+    },
+    {
+      "a": "redis",
+      "b": "mongodb",
+      "weight": 0.3,
+      "why": "NoSQL stores"
+    },
+    {
+      "a": "neo4j",
+      "b": "postgresql",
+      "weight": 0.3,
+      "why": "databases, different models"
+    },
+    {
+      "a": "kafka",
+      "b": "rabbitmq",
+      "weight": 0.6,
+      "why": "message brokers"
+    },
+    {
+      "a": "docker",
+      "b": "kubernetes",
+      "weight": 0.6,
+      "why": "containers vs orchestrating them"
+    },
+    {
+      "a": "kubernetes",
+      "b": "terraform",
+      "weight": 0.3,
+      "why": "infrastructure tooling"
+    },
+    {
+      "a": "docker",
+      "b": "linux",
+      "weight": 0.4,
+      "why": "containers are Linux processes"
+    },
+    {
+      "a": "aws",
+      "b": "gcp",
+      "weight": 0.6,
+      "why": "cloud platforms"
+    },
+    {
+      "a": "aws",
+      "b": "azure",
+      "weight": 0.6,
+      "why": "cloud platforms"
+    },
+    {
+      "a": "gcp",
+      "b": "azure",
+      "weight": 0.6,
+      "why": "cloud platforms"
+    },
+    {
+      "a": "github actions",
+      "b": "ci/cd",
+      "weight": 0.8,
+      "why": "a CI/CD tool"
+    },
+    {
+      "a": "jenkins",
+      "b": "ci/cd",
+      "weight": 0.8,
+      "why": "a CI/CD tool"
+    },
+    {
+      "a": "github actions",
+      "b": "jenkins",
+      "weight": 0.5,
+      "why": "CI/CD tools"
+    },
+    {
+      "a": "pandas",
+      "b": "numpy",
+      "weight": 0.7,
+      "why": "pandas is built on NumPy"
+    },
+    {
+      "a": "pandas",
+      "b": "python",
+      "weight": 0.5,
+      "why": "library implies the language"
+    },
+    {
+      "a": "spark",
+      "b": "pandas",
+      "weight": 0.4,
+      "why": "dataframes at different scales"
+    },
+    {
+      "a": "airflow",
+      "b": "spark",
+      "weight": 0.3,
+      "why": "data engineering"
+    },
+    {
+      "a": "scikit-learn",
+      "b": "machine learning",
+      "weight": 0.7,
+      "why": "the standard ML library"
+    },
+    {
+      "a": "pytorch",
+      "b": "tensorflow",
+      "weight": 0.7,
+      "why": "deep learning frameworks"
+    },
+    {
+      "a": "tensorflow",
+      "b": "keras",
+      "weight": 0.8,
+      "why": "Keras is TensorFlow's high-level API"
+    },
+    {
+      "a": "pytorch",
+      "b": "deep learning",
+      "weight": 0.7,
+      "why": "a deep learning framework"
+    },
+    {
+      "a": "deep learning",
+      "b": "machine learning",
+      "weight": 0.7,
+      "why": "DL is a subfield of ML"
+    },
+    {
+      "a": "nlp",
+      "b": "llm",
+      "weight": 0.6,
+      "why": "LLMs are NLP models"
+    },
+    {
+      "a": "llm",
+      "b": "rag",
+      "weight": 0.7,
+      "why": "RAG is an LLM technique"
+    },
+    {
+      "a": "selenium",
+      "b": "cypress",
+      "weight": 0.6,
+      "why": "browser test automation"
+    },
+    {
+      "a": "jest",
+      "b": "pytest",
+      "weight": 0.4,
+      "why": "unit test frameworks"
+    }
+  ]
+}

@@ -4,7 +4,7 @@ import request from "supertest";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../../src/app.js";
 import { AppError } from "../../src/errors.js";
-import { FakeMl } from "../fakes.js";
+import { FakeGraph, FakeMl } from "../fakes.js";
 import {
   bearer,
   JOB_TEXT,
@@ -17,7 +17,7 @@ import {
 
 const db = testPool();
 const ml = new FakeMl();
-const app = createApp({ config: testConfig(), db, ml });
+const app = createApp({ config: testConfig(), db, ml, graph: new FakeGraph() });
 
 beforeEach(async () => {
   await resetDb(db);

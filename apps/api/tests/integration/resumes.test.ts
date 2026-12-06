@@ -2,7 +2,7 @@
 import request from "supertest";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../../src/app.js";
-import { FakeMl } from "../fakes.js";
+import { FakeGraph, FakeMl } from "../fakes.js";
 import {
   bearer,
   JOB_TEXT,
@@ -14,7 +14,7 @@ import {
 } from "../helpers.js";
 
 const db = testPool();
-const app = createApp({ config: testConfig(), db, ml: new FakeMl() });
+const app = createApp({ config: testConfig(), db, ml: new FakeMl(), graph: new FakeGraph() });
 
 beforeEach(() => resetDb(db));
 afterAll(() => db.end());

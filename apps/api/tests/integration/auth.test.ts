@@ -3,12 +3,12 @@ import jwt from "jsonwebtoken";
 import request from "supertest";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../../src/app.js";
-import { FakeMl } from "../fakes.js";
+import { FakeGraph, FakeMl } from "../fakes.js";
 import { bearer, resetDb, signUp, testConfig, testPool } from "../helpers.js";
 
 const config = testConfig();
 const db = testPool();
-const app = createApp({ config, db, ml: new FakeMl() });
+const app = createApp({ config, db, ml: new FakeMl(), graph: new FakeGraph() });
 
 beforeEach(() => resetDb(db));
 afterAll(() => db.end());

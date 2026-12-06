@@ -38,6 +38,7 @@
 | Dec 3–5 | 0 | done: `stage0-check.sh` 23 passed, 0 failed (20 Postgres + 3 Neo4j); committed | |
 | Dec 6 | 1 | done: 35 tests passed, 0 failed (unit + integration vs real Postgres); typecheck/lint clean | |
 | Dec 6 | 2 | done: ML 83 pytest passed; API 53 passed. Groq client NOT yet run live (no key). Golden set waiting for your labels | |
+| Dec 6 | 3 | done: API 86 tests passed (incl. 4 against real Neo4j, property tests on 2,000 cases); worker verified live | |
 
 ---
 
@@ -1265,17 +1266,24 @@ So Stage 7 isn't all new in the last week. One topic per day, in order:
 - Pure functions and property-based tests (score is always 0–1, adding a matched skill never lowers the score)
 
 ### Decisions
-
 | Decision | Why | Alternatives rejected and why |
 |---|---|---|
-| Score computed in code | Deterministic, testable, explainable, same input → same score. | LLM gives the score: inconsistent, can't audit, can be prompt-injected. |
-| Weighted average with partial credit | Simple to explain; related skills count for something, not everything. | Binary match %: ignores "knows React, job wants JavaScript". Cosine similarity of skill embeddings: hard to explain to users. ML-learned score: no labelled data. |
-| Required = 2.0, nice-to-have = 1.0 | Missing a must-have should hurt more. Easy to tune later. | Equal weights: unfair. |
-| Cap related credit (e.g. ≤0.7) | Related never equals real experience. | Uncapped: a chain of related skills could fake a full match. |
-| Curated `RELATED_TO` edges for v1 | Quality you can defend; small and reviewable. | LLM-generated edges: noisy, unverifiable. Co-occurrence mined from job data: good future step when you have data. |
-| `MERGE` + uniqueness constraints | Safe retries; no duplicate nodes. | `CREATE`: duplicates on retry. |
-| Transactional outbox → worker → Neo4j | Postgres write and "sync intent" commit together; Neo4j catches up; failures retry and are visible. | Direct dual write: inconsistency on partial failure. 2PC/XA: not practical here. CDC (Debezium): great at scale, heavy for a student project. |
-| Batch writes with `UNWIND` | One round trip for many skills. | One query per skill: slow. |
+| Score computed in code (`computeMatchScore`) | Deterministic, testable, explainable, same input → same score. | LLM gives the score: inconsistent, can't audit, can be prompt-injected. |
+| Weighted average, required 2 / nice 1, related credit capped at 0.7 | Simple to explain; a missing must-have hurts more; related never equals real. | Binary match %: ignores related skills. Embedding similarity: hard to explain. Uncapped related: a chain of related skills could fake a full match. |
+| Best single related hit per missing skill (not a sum) | One clear reason per skill ("via typescript"); can't be gamed by listing many loosely related skills. | Summing hits: unbounded and gameable. |
+| Bad weights clamped (NaN, ≤0 → 0; >1 → 1) | The score must stay in 0–1 even if the graph has bad data. | Trusting the graph: one bad edge → NaN scores. |
+| Score rounded to 4 decimals | Matches `numeric(5,4)`, so the API returns exactly what's stored. | Full float: response ≠ stored value. |
+| Curated `related-skills.json` (53 edges, each with a reason) | Defensible, reviewable in git. | LLM-generated edges: unverifiable. Co-occurrence mining: later, needs data. |
+| Path weight = product of edge weights, max 2 hops | Farther = weaker, naturally. | Sum or min: less intuitive. 3+ hops: everything relates to everything. |
+| Candidate skills passed from Postgres into the related query (`$have`) | Correct even before the outbox syncs the resume. | Reading `(:Candidate)-[:HAS]->` : wrong for new resumes. |
+| Upsert = MERGE node, delete edges, re-add with UNWIND, one transaction | Idempotent and simple; never half-updated. | Diffing edges: more code. One query per skill: slow. MERGE of a whole pattern: duplicate nodes. |
+| Outbox worker inside the API process, `setTimeout` polling | Simple; SKIP LOCKED makes many instances safe; stops cleanly on SIGTERM. | A separate worker service: more to deploy now (easy split later). LISTEN/NOTIFY: faster, more moving parts. Debezium CDC: heavy. |
+| Sync *current state*, not the change event | Retries, duplicates and out-of-order rows are harmless. | Replaying events in order: needs ordering guarantees. |
+| Backoff 2 s × 2^n, cap 5 min, ±20 % jitter, `failed` after 5 | Gives Neo4j time; avoids thundering herd; failures visible. | Fixed retry interval: hammers a down Neo4j. Infinite retries: a poison row retries forever. |
+| Graceful degradation: graph down → exact only; LLM down → no explanation | The core feature never depends on optional services. | Failing the whole request: worse UX for a partial outage. |
+| Matches saved as snapshots | History doesn't shift when the graph or formula changes. | Recompute on read: confusing history. |
+| Neo4j memory: heap 512m fixed, pagecache 128m, limit 1.5G | Leaves room for JVM off-heap memory (What broke #1). | 1G limit: thrashed. No limits: Neo4j sizes from host RAM and starves the laptop. |
+
 
 ### Search / ask-an-AI queries
 - `neo4j cypher MERGE vs CREATE vs MATCH`
@@ -1303,12 +1311,174 @@ So Stage 7 isn't all new in the last week. One topic per day, in order:
 8. **How would you tune the weights? How would you know the score is good?** (Compare with human ratings on a small set; Spearman correlation.)
 
 ### Code map (Claude Code fills this in)
-_Expected entries:_ `computeMatchScore`, each Cypher query in `graph/queries.ts` (upsert candidate, upsert job, related-for-missing, top jobs, seed), `related-skills.json`, the outbox worker (`enqueueGraphSync`, `processOutboxBatch`, backoff), `createMatch` (graceful degradation when Neo4j or the LLM fails).
+#### `computeMatchScore()` — `apps/api/src/scoring/computeMatchScore.ts`
+**What it does:** The match score. Inputs: the job's skills (`{name, required}`), the candidate's skill names, and related-skill hits from the graph. Output: `score` (0–1, 4 decimals), a `breakdown` per job skill (biggest gap first), `missing` and `relatedYouHave`. A pure function: no I/O, same input → same output.
+**How it works:**
+1. Dedupe job skills into a `Map`; if a skill is listed twice, `required` wins.
+2. For each related hit, skip it unless the candidate really has `via`. Credit = `min(clampWeight(weight), 0.7)`. Keep the best hit per missing skill (ties → alphabetical `via`).
+3. Per job skill: exact → credit 1; related → the hit's credit; else 0. Weight = 2 (required) or 1.
+4. `score = Σ weight×credit / Σ weight`, or 0 when the job has no skills (avoids 0/0 = NaN).
+5. Sort the breakdown by gap `weight × (1 − credit)` descending, then by name.
+**Why this way:** A number users and interviewers can check by hand. Being pure makes it trivial to test, including property tests on random inputs.
+**Not chosen:** An LLM score: non-deterministic and injectable (ADR 004). Cosine similarity of embeddings: hard to explain. Summing every related hit: a candidate with many loosely related skills could beat one with the real skill.
+**Read the code and answer:**
+1. Job: python (req), kubernetes (req), react (nice). Candidate: python, vue. Hit: react via vue 0.5. What's the score?
+2. What if `clampWeight` were removed and an edge had weight 1.5?
+3. "How do you know your scoring formula is correct?"
+<details><summary>Answers</summary>
 
-_(entries go here)_
+1. (2×1 + 2×0 + 1×0.5) / 5 = 0.5.
+2. The cap `min(w, 0.7)` would still hold for 1.5, but NaN would pass through (`Math.min(NaN, 0.7)` is NaN) and make the score NaN, and a negative weight would lower the score. The "clamps bad weights" test fails.
+3. Hand-checked worked examples (`computeMatchScore.test.ts`), edge cases, and three properties on 2,000 seeded random cases: the score is always in [0, 1], adding a skill never lowers it, and input order never changes it. Whether it's *fair* is a separate question: compare it with human ratings on a small labelled set (Spearman correlation).
+</details>
+
+**Search these:** `weighted average scoring model`, `property based testing explained`, `pure function benefits testing`, `spearman rank correlation explained`
+
+#### Cypher queries — `apps/api/src/graph/queries.ts`
+**What it does:** Every Cypher query in one file: constraints, upsert/delete Candidate and Job, related skills for the missing ones, top jobs for a resume, and the seed.
+**How it works:**
+1. `CONSTRAINTS`: unique `Skill.name`, `Candidate.resume_id`, `Job.job_id` (`IF NOT EXISTS`, so they're safe to run on every start).
+2. Upsert = `MERGE` the node → delete all its `HAS`/`REQUIRES` edges → `UNWIND $skills` + `MERGE (k:Skill)` + `MERGE` the edge. All three run in one write transaction.
+3. `RELATED_FOR_MISSING`: `UNWIND $missing` → `(target)-[:RELATED_TO*1..2]-(via)` where `via.name IN $have` → weight = `reduce(w = 1.0, r IN relationships(path) | w * r.weight)` → `max(weight)` per (missing, via).
+4. `TOP_JOBS_FOR_RESUME`: count shared skills between the Candidate and each job in `$jobIds`.
+5. `SEED_RELATED`: undirected `MERGE (a)-[r:RELATED_TO]-(b)`, so a pair is stored once whichever way it's listed.
+**Why this way:** One file is easy to review. Parameters (`$x`), never string-building, so there's no Cypher injection. `$have` comes from Postgres, so related-skill credit works before the outbox has synced the resume.
+**Not chosen:** `MERGE (c)-[:HAS]->(k:Skill {name})` as one pattern: if the edge doesn't exist, MERGE creates the *whole* pattern, including a duplicate Skill node. Diffing old vs new edges: more code than "delete all, re-add" in one transaction.
+**Read the code and answer:**
+1. Why is there no arrow in `-[:RELATED_TO*1..2]-`?
+2. What if `TOP_JOBS_FOR_RESUME` had no `WHERE j.job_id IN $jobIds`?
+3. "Explain MERGE and why you need a uniqueness constraint."
+<details><summary>Answers</summary>
+
+1. Each related pair is stored once. Without an arrow the pattern matches it in both directions, so "typescript → javascript" also answers "javascript → typescript".
+2. It would rank *every* user's jobs: an authorisation bug (data leak). `$jobIds` comes from a Postgres query scoped by `user_id`.
+3. MERGE = "match this pattern, or create it if missing". Under concurrency two MERGEs can both see "missing" and both create a node; the uniqueness constraint makes the second fail instead of duplicating, and it also adds the index that makes MERGE's lookup fast.
+</details>
+
+**Search these:** `cypher MERGE pitfalls duplicate nodes`, `cypher variable length path weight product reduce`, `cypher UNWIND batch insert`, `neo4j uniqueness constraint MERGE concurrency`
+
+#### `Neo4jGraph` + `GraphClient` — `apps/api/src/graph/neo4jGraph.ts`, `src/graph/graph.ts`
+**What it does:** `GraphClient` is the interface the app uses. `Neo4jGraph` implements it with the official driver: timeouts on every call, write transactions for upserts, and READ routing for queries.
+**How it works:**
+1. `neo4j.driver(...)` with `disableLosslessIntegers` (plain JS numbers), a connection timeout and an acquisition timeout.
+2. Reads use `driver.executeQuery(q, params, {routing: READ, transactionConfig: {timeout: 5000}})`.
+3. Writes use `session.executeWrite(tx => run all statements)`, one transaction that the driver retries on transient errors (safe, because the statements are idempotent).
+4. Empty inputs return `[]` without a round trip.
+**Why this way:** The interface lets tests use `FakeGraph` (in memory, can be switched "down") and lets the match fall back when Neo4j fails.
+**Not chosen:** An OGM (neo4j-ogm etc.): hides the Cypher you need to explain. Raising timeouts very high: a hung graph would make every match hang.
+**Read the code and answer:**
+1. Which method runs three statements in one transaction?
+2. What if the upsert's three statements ran as three separate transactions and the process died after the second?
+3. "What happens to a match request if Neo4j hangs?"
+<details><summary>Answers</summary>
+
+1. `upsertCandidate` / `upsertJob` via the private `write()`.
+2. The Candidate would exist with *no* skills until the outbox retried; a top-jobs query in between would see an empty candidate.
+3. The read transaction times out after 5 s → `relatedHitsOrNothing` catches it → the score uses exact matches only, `graphAvailable: false`, still 201.
+</details>
+
+**Search these:** `neo4j javascript driver executeQuery vs session`, `neo4j managed transactions executeWrite retry`, `neo4j integer javascript lossless`
+
+#### `related-skills.json` + `seed.ts` — `apps/api/src/graph/`
+**What it does:** 53 hand-curated `RELATED_TO` edges, each with a weight in (0, 1] and a one-line "why". `npm run seed` creates the constraints and loads the edges. It's idempotent: run it twice and you still have 53.
+**How it works:**
+1. `relatedSkills.ts → loadSeedEdges()` validates every edge (weight range, lowercase, a ≠ b) and throws on bad data.
+2. `seedGraph()` → `ensureConstraints()` → `SEED_RELATED` with all edges in one `UNWIND`.
+3. All names are canonical names from the ML alias file (checked when the file was built).
+**Why this way:** Small, reviewable, defensible ("TS is a superset of JS → 0.8"). The weights are a judgement, but a visible one, in git.
+**Not chosen:** LLM-generated edges: noisy and unverifiable. Edges mined from job-posting co-occurrence: a good next step once there's data (Stage 7 dataset).
+**Read the code and answer:**
+1. How many hops does "react via typescript" need, and what weight does it get?
+2. What if an edge used "JS" instead of "javascript"?
+3. "Where do your related-skill weights come from? Aren't they arbitrary?"
+<details><summary>Answers</summary>
+
+1. typescript–javascript (0.8) is in the file, but javascript–react is not, so typescript doesn't reach react within 2 hops. next.js reaches react in 1 hop (0.8 → capped at 0.7 by scoring).
+2. It would create a separate `Skill {name: "JS"}` node that no candidate ever has (names are normalised to "javascript"), so the edge would silently never fire.
+3. Hand-curated with a reason per edge, reviewed in git, and the score caps related credit at 0.7, so a bad weight can't create a full match. Next step: learn weights from co-occurrence in real job postings and check them against human ratings.
+</details>
+
+**Search these:** `idempotent seed script database`, `skill taxonomy esco onet`, `co-occurrence similarity skills job postings`
+
+#### Outbox worker: `processOutboxBatch()`, `backoffMs()`, `startOutboxWorker()` — `apps/api/src/worker/outbox.ts`
+**What it does:** Drains `graph_outbox`. For each due row it reads the resume/job's *current* state from Postgres and makes Neo4j match it (upsert, or delete if it's gone). Failures retry with exponential backoff; after 5 tries a row is marked `failed`.
+**How it works:**
+1. One Postgres transaction: `SELECT … WHERE status='pending' AND next_run_at <= now() … LIMIT 20 FOR UPDATE SKIP LOCKED`.
+2. For each row: `syncEntity` → does the entity still exist? No → `deleteCandidate`/`deleteJob`. Yes → load its skills → `upsertCandidate`/`upsertJob`. Then `status='done'`.
+3. On error: `attempts+1`, `last_error`, and either `next_run_at = now() + backoffMs(attempts)` or `status='failed'` at `maxAttempts`. One bad row doesn't stop the batch.
+4. `backoffMs`: 2 s × 2^(attempts−1), capped at 5 min, × a jitter of 0.8–1.2.
+5. `startOutboxWorker` polls with `setTimeout` (never overlapping batches); `stop()` waits for the batch in flight, called on SIGTERM.
+**Why this way:** SKIP LOCKED lets several API instances share the queue without double work or blocking. Syncing *current state* (not "the change") makes retries and out-of-order rows harmless.
+**Not chosen:** Direct dual write (Postgres, then Neo4j in the request): a crash between them leaves them inconsistent forever. CDC (Debezium + Kafka): the industrial version, too heavy here. `setInterval`: a slow batch would overlap the next.
+**Read the code and answer:**
+1. Which test proves a locked row is skipped and not waited on?
+2. The worker crashes after the Neo4j upsert but before `UPDATE … 'done'`. What happens?
+3. "How do Postgres and Neo4j stay consistent?"
+<details><summary>Answers</summary>
+
+1. `outbox.test.ts → "FOR UPDATE SKIP LOCKED…"`: another connection locks the row, the batch returns 0 rows in < 2 s. With `SKIP LOCKED` removed, that test fails (checked).
+2. The transaction rolls back, so the row is still `pending` and is processed again. The upsert runs twice, which is harmless because it's an idempotent replace of current state. That's "at-least-once delivery + idempotent consumer".
+3. Postgres is the source of truth. Every write also inserts an outbox row in the *same* transaction; the worker applies it to Neo4j with retries. Neo4j is eventually consistent, and scoring doesn't depend on it being caught up (candidate skills come from Postgres).
+</details>
+
+**Search these:** `transactional outbox pattern explained`, `postgres FOR UPDATE SKIP LOCKED queue`, `exponential backoff with jitter`, `at least once delivery idempotent consumer`, `dead letter queue`
+
+#### `createMatch()` and friends — `apps/api/src/services/matchService.ts`, `src/routes/matches.ts`
+**What it does:** `POST /matches {resumeId, jobId}` → loads both (scoped by user) → related hits → `computeMatchScore` → explanation → saves a snapshot in `match_results` → 201. Plus `GET /matches` (history, newest first), `GET /matches/:id`, `GET /resumes/:id/top-jobs`.
+**How it works:**
+1. `resumeSkillNames` / `jobSkillInputs`: `LEFT JOIN` so an owned item with no skills returns `[]`, but an unowned one returns `null` → 404.
+2. `missing` = job skills the candidate lacks → `relatedHitsOrNothing` (catch → `[]`, `graphAvailable: false`).
+3. `computeMatchScore(...)` → `ml.explain(score, breakdown)` in a try/catch → `explanation = null` on failure.
+4. One `INSERT … RETURNING`. Composite FKs make a cross-user match impossible at the DB level too.
+5. `topJobsForResume`: Neo4j shared-skill pre-filter (or a Postgres `GROUP BY` fallback) → real `computeMatchScore` per candidate job → sort.
+**Why this way:** Neither optional dependency (Neo4j, LLM) can block the core feature. The score is saved as a snapshot, so history doesn't change when the graph changes later.
+**Not chosen:** Recomputing old matches on read: history would shift under the user. Failing the match when Neo4j is down: the exact-match score is still useful.
+**Read the code and answer:**
+1. What does the API return when Neo4j is down? Which test shows it?
+2. What if `resumeSkillNames` used an INNER JOIN?
+3. "What happens if the LLM explanation call fails?"
+<details><summary>Answers</summary>
+
+1. 201 with `graphAvailable: false` and related skills counted as missing (`matches.test.ts → "Neo4j down → still 201…"`: 0.8889 instead of 0.9444).
+2. A resume with zero skills would return no rows → `null` → a wrong 404 for the owner's own resume.
+3. It's logged, and the match is saved with `explanation: null`. The score never depends on the LLM.
+</details>
+
+**Search these:** `graceful degradation microservices`, `IDOR insecure direct object reference`, `snapshot vs recompute derived data`
+
+#### Stage 3 tests — `tests/unit/computeMatchScore.test.ts`, `tests/integration/{matches,outbox,neo4jGraph}.test.ts`, `tests/fakes.ts → FakeGraph`
+**What it does:** 14 scoring tests (worked examples, edge cases, 3 properties × 2,000 seeded random cases), 7 match-flow tests, 8 outbox tests, and 4 tests of the real Cypher against a real Neo4j.
+**How it works:**
+1. `rng(seed)` (mulberry32) makes random cases reproducible: a failure can be replayed.
+2. `FakeGraph` walks 1–2 hops in memory with the same weight-product rule, and `down = true` simulates an outage.
+3. `neo4jGraph.test.ts` uses skill names prefixed with a per-run id and deletes them afterwards, so it never touches the seeded data.
+**Why this way:** Logic is tested with fakes (fast); Cypher is tested for real (mocks can't catch a wrong query).
+**Not chosen:** fast-check (a property-testing library): ~30 lines of our own did the job with no new dependency. Testcontainers: an extra dependency; Compose already runs Neo4j.
+**Read the code and answer:**
+1. Why is the PRNG seeded?
+2. What if `neo4jGraph.test.ts` used fixed names like "typescript"?
+3. "How do you test code that talks to a database you don't control in CI?"
+<details><summary>Answers</summary>
+
+1. So a failing random case is the same on every run and on every machine, so you can debug it.
+2. It would modify the seeded edges and its cleanup would delete real skills.
+3. Fakes behind an interface for logic, plus a small set of real-database tests (here a real Neo4j) for the queries; in CI the database runs as a service container (Stage 5).
+</details>
+
+**Search these:** `seeded random number generator testing`, `mulberry32 prng`, `fake vs mock test double`, `integration test isolation unique ids`
+
 
 ### Reading order
-_(Claude Code fills this in: files to open, in order, starting from the entry point)_
+1. `apps/api/src/scoring/computeMatchScore.ts` — the formula (start here, it's pure).
+2. `apps/api/tests/unit/computeMatchScore.test.ts` — compute the first example by hand.
+3. `apps/api/src/graph/queries.ts` — every Cypher query, with comments.
+4. `apps/api/src/graph/graph.ts` → `neo4jGraph.ts` — the interface and the driver code.
+5. `apps/api/src/graph/related-skills.json` → `relatedSkills.ts` → `seed.ts`.
+6. `apps/api/src/services/skills.ts → enqueueGraphSync` (Stage 1) → `apps/api/src/worker/outbox.ts`.
+7. `apps/api/src/services/matchService.ts` → `routes/matches.ts` → `routes/resumes.ts` (`/:id/top-jobs`).
+8. `apps/api/src/index.ts` — worker start/stop, constraints at startup.
+9. Tests: `tests/fakes.ts → FakeGraph`, `tests/integration/matches.test.ts`, `outbox.test.ts`, `neo4jGraph.test.ts`.
+
 
 ### Check yourself after reading
 - [ ] I can explain every line of `computeMatchScore` and each of its tests
@@ -1326,7 +1496,17 @@ _(Claude Code fills this in: files to open, in order, starting from the entry po
 - Make the job have zero skills — division by zero?
 
 ### What broke and how it was fixed
-_(Claude Code fills this in: symptom → cause → fix → lesson)_
+**1. Neo4j became unusably slow (seed 2.5 min, 5 s queries timing out)**
+- **Symptom:** `npm run seed` took 2 min 30 s; the first run failed with "Connection acquisition timed out in 5000 ms"; the real-Neo4j tests all timed out with "transaction has not completed within the timeout".
+- **Cause:** `docker stats` showed Neo4j at **1014 MiB / 1 GiB and ~500 % CPU**. Heap 512m + page cache 256m left almost nothing for the JVM's off-heap memory (metaspace, threads, network buffers), so it was garbage-collecting constantly at the container ceiling.
+- **Fix:** `compose.yaml`: heap initial = max = 512m, page cache 128m, container limit 1536M. After restart: ~3 % CPU, tests pass in seconds.
+- **Lesson:** For a JVM in a container, *heap + page cache* is not the total. Leave ~30–40 % headroom for off-heap memory. When something is "slow", check `docker stats` before touching timeouts. My first fix (raising the driver timeouts) treated the symptom.
+
+**2. Integration test sent the wrong field**
+- **Symptom:** every match test failed at setup with `[201, 400]`.
+- **Cause:** the test posted jobs as `{title, text}`, but `POST /jobs` expects `{title, description}` (zod rejected it with 400).
+- **Fix:** use `description`. **Lesson:** the setup step asserting both statuses made the cause obvious in one line, so assert setup steps too.
+
 
 ### My notes
 

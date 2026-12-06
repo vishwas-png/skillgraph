@@ -4,11 +4,25 @@ import { loadConfig } from "./config.js";
 import { createPool } from "./db/pool.js";
 import { logger } from "./logger.js";
 import { HttpMlClient } from "./services/mlClient.js";
+import { Neo4jGraph } from "./graph/neo4jGraph.js";
+import { startOutboxWorker } from "./worker/outbox.js";
 
 const config = loadConfig();
 const db = createPool(config.DATABASE_URL);
 const ml = new HttpMlClient(config.ML_SERVICE_URL, config.ML_TIMEOUT_MS);
-const app = createApp({ config, db, ml });
+const graph = new Neo4jGraph(config.NEO4J_URI, config.NEO4J_USER, config.NEO4J_PASSWORD);
+const app = createApp({ config, db, ml, graph });
+
+// Constraints are idempotent; if Neo4j is down at startup we log and keep serving (matches fall
+// back to exact-only scoring, and the outbox keeps rows pending until Neo4j is back).
+graph.ensureConstraints().catch((err: unknown) =>
+  logger.warn("neo4j constraints not applied (graph down?)", {
+    err: err instanceof Error ? err.message : String(err),
+  }),
+);
+// The worker runs inside the API process: simple, and SKIP LOCKED makes several API instances safe.
+const stopWorker =
+  config.OUTBOX_POLL_MS > 0 ? startOutboxWorker(db, graph, config.OUTBOX_POLL_MS) : async () => {};
 
 const server = app.listen(config.API_PORT, () => {
   logger.info("api listening", { port: config.API_PORT, env: config.NODE_ENV });
@@ -24,6 +38,8 @@ function shutdown(signal: string): void {
   // Safety net: if something hangs (e.g. a stuck keep-alive socket), exit anyway after 10 s.
   setTimeout(() => process.exit(1), 10_000).unref();
   server.close(async () => {
+    await stopWorker(); // let the batch in progress finish before closing its connections
+    await graph.close();
     await db.end();
     logger.info("shutdown complete");
     process.exit(0);
