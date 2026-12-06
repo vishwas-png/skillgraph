@@ -40,6 +40,7 @@
 | Dec 6 | 2 | done: ML 83 pytest passed; API 53 passed. Groq client NOT yet run live (no key). Golden set waiting for your labels | |
 | Dec 6 | 3 | done: API 86 tests passed (incl. 4 against real Neo4j, property tests on 2,000 cases); worker verified live | |
 | Dec 6 | 4 | done: web 14 unit tests passed; lint/typecheck/build clean; full flow verified once in headless Chrome | |
+| Dec 7 | 5 | done: 3 images build; `make up` healthy in ~1 min; browser flow passes against the containers (graph online, 82 %); 183 tests pass locally (API 86, ML 83, web 14). CI workflow written but NOT yet run on GitHub (no remote) | |
 
 ---
 
@@ -1283,7 +1284,7 @@ So Stage 7 isn't all new in the last week. One topic per day, in order:
 | Backoff 2 s × 2^n, cap 5 min, ±20 % jitter, `failed` after 5 | Gives Neo4j time; avoids thundering herd; failures visible. | Fixed retry interval: hammers a down Neo4j. Infinite retries: a poison row retries forever. |
 | Graceful degradation: graph down → exact only; LLM down → no explanation | The core feature never depends on optional services. | Failing the whole request: worse UX for a partial outage. |
 | Matches saved as snapshots | History doesn't shift when the graph or formula changes. | Recompute on read: confusing history. |
-| Neo4j memory: heap 512m fixed, pagecache 128m, limit 1.5G | Leaves room for JVM off-heap memory (What broke #1). | 1G limit: thrashed. No limits: Neo4j sizes from host RAM and starves the laptop. |
+| Neo4j memory: heap 512m fixed, pagecache 128m, limit 1.5G *(revised in Stage 5: heap 256m, pagecache 64m, limit 768M, 2 CPUs)* | Leaves room for JVM off-heap memory (What broke #1). Stage 5 found the deeper cause: the host was paging. | 1G limit: thrashed. No limits: Neo4j sizes from host RAM and starves the laptop. |
 
 
 ### Search / ask-an-AI queries
@@ -1758,15 +1759,23 @@ So Stage 7 isn't all new in the last week. One topic per day, in order:
 - Test pyramid in CI (lint → type check → unit → integration)
 
 ### Decisions
-
 | Decision | Why | Alternatives rejected and why |
 |---|---|---|
-| One Dockerfile per service, multi-stage | Small images, no build tools in runtime image. | Single-stage: big images with dev deps. |
-| Compose for local dev | One command starts 5 services; matches how interviewers run your repo. | Install everything locally: "works on my machine". |
-| Healthchecks + `depends_on: service_healthy` | API waits until Postgres/Neo4j actually accept connections. | `depends_on` only: starts too early, flaky boot. |
-| GitHub Actions | Free for public repos, YAML in repo, common. | Jenkins: self-hosted overhead. |
-| Service containers for integration tests in CI | Real Postgres/Neo4j in CI catches real bugs. | Mock DBs only: misses SQL/Cypher errors. |
-| `.env.example`, secrets via GitHub Secrets | No secrets in git. | Commit `.env`: leaked keys. |
+| One multi-stage Dockerfile per service | Small images, no compilers or dev deps at runtime. | Single stage: big images with dev tools. |
+| Lockfile copied before source | Dependency layers are cached across code changes: fast rebuilds. | `COPY . .` first: every edit reinstalls everything. |
+| Non-root users (`node`, uid 10001 `app`) | A container escape doesn't start as root. | Running as root (the default). |
+| `node:22-slim` and `python:3.12-slim` | Small, glibc-based (bcrypt prebuilds work). | Alpine: musl breaks native prebuilds. Distroless: no shell for `sh -c` / debugging. |
+| Migrations in the API's start command | Simple; the advisory lock makes several replicas safe. | A separate migration job: cleaner at scale (Kubernetes Job in Stage 8). |
+| `NEXT_PUBLIC_API_URL` as a build arg | Next inlines it at build time; it's the browser's view of the API. | Runtime env var: ignored by the built bundle. |
+| Compose profiles (`graph`, `app`) + memory limits | Run only what you need on 12 GB RAM; the full stack is ~3 GB. | One always-on stack: too heavy for the laptop. |
+| Healthchecks + `depends_on: service_healthy`; Neo4j `required: false` | Start order based on real readiness; the API doesn't wait on an optional dependency. | Plain `depends_on`: flaky boots. `restart: always`: hides the problem. |
+| `${JWT_SECRET:?}` in Compose | Refuses to start without a secret rather than using a weak default. | A default secret in the file: ends up in production. |
+| ML service not published to the host | Only the API calls it; smaller attack surface. | Publishing every port "for convenience". |
+| GitHub Actions: parallel job per service, then image builds | Clear failures, fast, free for public repos. | One big job: slow, unclear failures. Jenkins: self-hosting. |
+| Real Postgres + Neo4j service containers in CI | Catches real SQL/Cypher bugs. | Mocked databases only. |
+| npm/pip caches + GitHub Actions Docker layer cache | Faster CI on unchanged dependencies. | No caching: minutes of reinstalling on every push. |
+| Images built but not pushed | No registry or deployment target yet. | Push to a registry: belongs with deployment (Stage 8). |
+
 
 ### Search / ask-an-AI queries
 - `docker image vs container explained`
@@ -1787,12 +1796,104 @@ So Stage 7 isn't all new in the last week. One topic per day, in order:
 5. **How do you handle secrets locally and in CI?**
 
 ### Code map (Claude Code fills this in)
-_Expected entries:_ each Dockerfile, `compose.yaml` (healthchecks, depends_on, volumes, networking), the Makefile, each CI job.
+#### API image — `apps/api/Dockerfile`, `apps/api/.dockerignore`
+**What it does:** Builds the Express API into a small runtime image: compiled `dist/`, production `node_modules`, `migrations/`. It runs as the non-root `node` user and applies migrations before starting.
+**How it works:**
+1. `deps`: copy only `package.json` + `package-lock.json`, `npm ci`. This layer is reused until the lockfile changes.
+2. `build`: copy `tsconfig*.json` + `src/`, `npm run build` (tsc → `dist/`, including `related-skills.json`).
+3. `prod-deps`: a fresh `npm ci --omit=dev` (no TypeScript/Vitest/ESLint).
+4. Final stage: copy `node_modules` from 3 and `dist/` from 2, plus `migrations/`; `USER node`; `CMD sh -c "node dist/db/migrate.js && exec node dist/index.js"`.
+5. `.dockerignore` keeps `node_modules`, `dist`, `tests` and `.env*` out of the build context.
+**Why this way:** Copying the lockfile before the source means a code change doesn't reinstall dependencies. `exec` makes Node PID 1's direct process, so `docker stop`'s SIGTERM reaches our graceful-shutdown handler. `node:22-slim` (glibc) because bcrypt ships prebuilt glibc binaries.
+**Not chosen:** Single stage: dev tools and the compiler in production. Alpine: bcrypt would need a compiler (musl). A separate one-shot migration container: cleaner at scale, an extra service here (the advisory lock already makes concurrent migrations safe).
+**Read the code and answer:**
+1. Which layer is rebuilt when you edit `src/app.ts`? When you add a dependency?
+2. What if the CMD were `node dist/db/migrate.js && node dist/index.js` without `sh -c … exec`?
+3. "Walk me through your Dockerfile. Why multi-stage?"
+<details><summary>Answers</summary>
 
-_(entries go here)_
+1. Editing `src/` → the `build` stage from `COPY src` onwards (deps are cached). A new dependency changes the lockfile → `npm ci` in both `deps` and `prod-deps` reruns.
+2. The exec form doesn't run a shell, so `&&` would be passed to `node` as an argument and fail. With `sh -c` but no `exec`, `sh` stays PID 1 and may not forward SIGTERM, so Docker kills the API after 10 s without a graceful shutdown.
+3. Stage 1 installs everything and compiles; the final stage gets only the compiled JS and production deps, so the image is smaller and has fewer tools an attacker could use. It runs as a non-root user.
+</details>
+
+**Search these:** `dockerfile layer caching order of instructions`, `docker multi stage build node typescript`, `docker exec form vs shell form PID 1 signals`, `node docker non root user`
+
+#### ML and web images — `services/ml/Dockerfile`, `apps/web/Dockerfile`
+**What it does:** ML: installs Python deps into a virtualenv in a build stage and copies only `/venv`, `app/` and `data/` into a `python:3.12-slim` image running as user `app` (uid 10001). Web: builds Next.js with `output: "standalone"` and copies only `.next/standalone` + `.next/static`.
+**How it works:**
+1. ML: `python -m venv /venv` → `pip install --no-cache-dir -r requirements.txt` (runtime deps only, no pytest/ruff) → final stage copies `/venv`, sets `PATH`, `PYTHONUNBUFFERED=1` (logs appear immediately).
+2. Web: `ARG NEXT_PUBLIC_API_URL` → `npm run build` → final stage runs `node server.js` as `node` on `0.0.0.0:3000`.
+**Why this way:** `NEXT_PUBLIC_*` variables are inlined into the browser JavaScript **at build time**, so the API URL is a build arg, and it's the URL the *browser* uses (`localhost:4000`), not the internal `api:4000`.
+**Not chosen:** Installing dev requirements in the ML image. Shipping the whole `node_modules` for Next (hundreds of MB).
+**Read the code and answer:**
+1. Why is `NEXT_PUBLIC_API_URL` an `ARG` and not set under `environment:` in Compose?
+2. What if the web image were built with `NEXT_PUBLIC_API_URL=http://api:4000`?
+3. "How do your containers find each other?"
+<details><summary>Answers</summary>
+
+1. Next replaces `process.env.NEXT_PUBLIC_API_URL` with the literal string during `next build`; a runtime env var is never read by the already-built browser bundle.
+2. The browser (on your machine, outside the Compose network) can't resolve `api`, so every request fails with "Can't reach the server".
+3. Compose puts all services on one network with built-in DNS: the service name is the hostname (`postgres:5432`, `ml:8000`, `bolt://neo4j:7687`). Only the browser uses published host ports.
+</details>
+
+**Search these:** `next.js standalone output docker`, `NEXT_PUBLIC environment variables build time`, `python docker virtualenv multi stage`, `PYTHONUNBUFFERED docker`
+
+#### `compose.yaml` (app profile) + `Makefile`
+**What it does:** `make up` (`docker compose --profile app up -d --build --wait`) starts postgres, neo4j, ml, api and web with healthchecks, start-up ordering and memory limits. `make seed`, `make test`, `make down`.
+**How it works:**
+1. Profiles: none = Postgres only; `graph` = + Neo4j; `app` = everything (Neo4j is in both `graph` and `app`).
+2. Healthchecks: `pg_isready`, `cypher-shell 'RETURN 1'`, and HTTP checks for ml/api/web (Python's `urllib` / Node's `fetch`, because the slim images have no curl).
+3. `depends_on`: api waits for postgres + ml `service_healthy` (migrations run at start); neo4j is `required: false` because the API degrades without it; web waits for api.
+4. `JWT_SECRET: ${JWT_SECRET:?…}` makes Compose refuse to start without a secret instead of using a default.
+5. The ML service publishes no port: only the API calls it.
+**Why this way:** `--wait` returns only when every service is healthy, so "it started" means "it works". Memory limits keep the stack at ~3 GB on a 12 GB laptop.
+**Not chosen:** `depends_on` without conditions: the API would start before Postgres accepts connections and crash on migration. `restart: always` to paper over start-order problems.
+**Read the code and answer:**
+1. What does `make up` do if `.env` has no `JWT_SECRET`?
+2. What if `neo4j` were `required: true` and Neo4j took 3 minutes to start?
+3. "Why `depends_on: condition: service_healthy` and not plain `depends_on`?"
+<details><summary>Answers</summary>
+
+1. Compose stops before starting anything: "set JWT_SECRET (32+ chars) in .env".
+2. The API (and so the web app) wouldn't start until Neo4j was healthy, although it can serve everything except related-skill credit without it.
+3. Plain `depends_on` only waits for the container to *start*; Postgres needs a few seconds more to accept connections. The healthcheck tests real readiness.
+</details>
+
+**Search these:** `docker compose healthcheck depends_on condition service_healthy`, `docker compose profiles`, `docker compose networking service name dns`, `docker compose up --wait`
+
+#### CI — `.github/workflows/ci.yml`
+**What it does:** On every push to main and every PR: three parallel jobs (api, ml, web), each doing lint → type-check → tests (web also builds), then a matrix job that builds the three Docker images only if all tests passed.
+**How it works:**
+1. `api`: Postgres (`POSTGRES_DB=skillgraph_test`) and Neo4j as **service containers** with health options; `actions/setup-node` with npm cache keyed on the lockfile; `npm ci`, `lint`, `typecheck`, `test`.
+2. `ml`: `setup-python` 3.12 with pip cache; `ruff check`; `pytest` (fake LLM, so no key or network).
+3. `web`: lint, typecheck, test, `next build`.
+4. `images`: `needs: [api, ml, web]`; `docker/build-push-action` with `push: false` and a GitHub Actions layer cache per service.
+5. `concurrency` cancels outdated runs; `permissions: contents: read`.
+**Why this way:** One job per service points to the failing part immediately and runs in parallel. Real databases in CI catch real SQL/Cypher bugs.
+**Not chosen:** Running `docker compose` in CI for tests: slower, harder to read failures. Pushing images: no registry or deployment yet (Stage 8). Jenkins: self-hosting overhead.
+**Read the code and answer:**
+1. Why does the test database name end in `_test` in CI too?
+2. What if the `images` job had no `needs:`?
+3. "What does your CI pipeline do, step by step?"
+<details><summary>Answers</summary>
+
+1. `tests/globalSetup.ts` refuses to wipe any database whose name doesn't end in `_test`, a guard against wiping a real DB.
+2. Images would build in parallel with the tests, spending minutes on code that may fail its tests.
+3. On push/PR: in parallel per service: install from the lockfile (cached), lint, type-check, unit and integration tests (the API against real Postgres and Neo4j service containers); web also does a production build. If all pass, build the three Docker images with layer caching.
+</details>
+
+**Search these:** `github actions service containers postgres`, `github actions cache npm pip`, `github actions matrix strategy`, `github actions concurrency cancel in progress`, `CI vs CD vs continuous deployment`
+
 
 ### Reading order
-_(Claude Code fills this in: files to open, in order, starting from the entry point)_
+1. `apps/api/Dockerfile` + `.dockerignore` — the multi-stage pattern, read stage by stage.
+2. `services/ml/Dockerfile`, `apps/web/Dockerfile` (+ `apps/web/next.config.ts` → `output: "standalone"`).
+3. `compose.yaml` — top comment (profiles, memory budget), then `postgres` → `neo4j` → `ml` → `api` → `web`.
+4. `Makefile` — `up`, `seed`, `test`, `down`.
+5. `.github/workflows/ci.yml` — jobs `api` (service containers) → `ml` → `web` → `images`.
+6. `README.md` — the quickstart as a newcomer would run it.
+
 
 ### Check yourself after reading
 - [ ] Fresh clone → `docker compose up` works
@@ -1807,7 +1908,23 @@ _(Claude Code fills this in: files to open, in order, starting from the entry po
 - Break a test and push — CI goes red.
 
 ### What broke and how it was fixed
-_(Claude Code fills this in: symptom → cause → fix → lesson)_
+**1. The Stage 3 Neo4j fix was only half right: the real cause was the laptop paging**
+- **Symptom:** with the full stack up, matches again showed "skill graph offline". Neo4j sat at ~540 % CPU but only 624 MB of its 1.5 GB limit, so this time it was *not* at its memory ceiling. Later even `docker exec` into the container hung, and ml/web health checks failed while idle.
+- **Cause:** the host had 0.5 GB of free RAM, with 18.5 GB committed against 9.9 GB physical, so Windows was paging to disk. The Docker VM had grown to 3.2 GB. A JVM whose heap is paged out spends its time in garbage collection, and it sizes its GC thread pool from *all* host CPUs, hence ~5 cores at 100 %. The Stage 3 fix (bigger container limit) helped only because it came with a restart.
+- **Fix:** size Neo4j to the data, not to the limit: heap 256m (fixed), page cache 64m, container limit 768M, and `cpus: "2.0"` so the JVM uses fewer GC threads and can't take the whole laptop. The full stack budget went from ~3.2 GB to ~2.3 GB.
+- **Lesson:** check the host (`free RAM`, commit charge, `vmmemWSL`) before tuning a container. "Fits inside the limit" isn't enough if the limits add up to more than the machine can give. And the timeouts + graceful degradation did their job: the app stayed usable throughout with exact-match scoring.
+
+**2. `docker compose up --wait` output vs. what really happened**
+- **Symptom:** after the first `make up`, `curl localhost:8000` "failed" (exit 7).
+- **Cause:** intended: the ML service has no published port; only the API reaches it as `ml:8000` on the Compose network.
+- **Lesson:** a failed probe can be the proof that a security decision works. Know what you expect before you test.
+
+**3. The first match after a restart got no related-skill credit**
+- **Symptom:** with Neo4j healthy and idle, the first match after `make up` still said "skill graph offline"; seconds later the outbox synced fine.
+- **Cause:** timing the query directly: **1,097 ms** on its first run, **30–80 ms** after. Neo4j *plans* (compiles) a Cypher query the first time it sees its text and caches the plan. Right after startup, on a busy laptop, that first run passed the 5 s transaction timeout.
+- **Fix:** `apps/api/src/index.ts`: after `ensureConstraints()`, run `relatedForMissing(["__warmup__"], ["__warmup__"])` once. Verified from a cold restart: the first match scored 82 % with all three related skills.
+- **Lesson:** "healthy" means "accepts connections", not "fast". Warm up caches (query plans, JIT, connection pools) at startup, before the first user pays for it. And measure before guessing: I first blamed memory again.
+
 
 ### My notes
 

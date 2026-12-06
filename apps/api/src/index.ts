@@ -15,11 +15,17 @@ const app = createApp({ config, db, ml, graph });
 
 // Constraints are idempotent; if Neo4j is down at startup we log and keep serving (matches fall
 // back to exact-only scoring, and the outbox keeps rows pending until Neo4j is back).
-graph.ensureConstraints().catch((err: unknown) =>
-  logger.warn("neo4j constraints not applied (graph down?)", {
-    err: err instanceof Error ? err.message : String(err),
-  }),
-);
+// Then run the related-skills query once with dummy names: Neo4j plans (compiles) a query on its
+// first run, which took >5 s on a cold, busy laptop and made the first real match fall back to
+// exact-only scoring (LEARNING.md → Stage 5 → What broke #3). The plan is cached by query text.
+graph
+  .ensureConstraints()
+  .then(() => graph.relatedForMissing(["__warmup__"], ["__warmup__"]))
+  .catch((err: unknown) =>
+    logger.warn("neo4j constraints/warm-up failed (graph down?)", {
+      err: err instanceof Error ? err.message : String(err),
+    }),
+  );
 // The worker runs inside the API process: simple, and SKIP LOCKED makes several API instances safe.
 const stopWorker =
   config.OUTBOX_POLL_MS > 0 ? startOutboxWorker(db, graph, config.OUTBOX_POLL_MS) : async () => {};

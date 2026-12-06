@@ -1,0 +1,12 @@
+.venv
+__pycache__
+*.pyc
+.pytest_cache
+.ruff_cache
+tests
+golden
+scripts
+classifier
+.env*
+Dockerfile
+.dockerignore

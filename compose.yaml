@@ -2,8 +2,9 @@
 # Built for a 12 GB laptop: every service has a memory limit, and profiles let you start only what you need.
 #   docker compose up -d                    -> postgres only (no profile = always on)
 #   docker compose --profile graph up -d    -> + neo4j
-# Stage 5 adds the app services (ml, api, web) under the "app" profile; Stage 6 adds "search" (elasticsearch).
-# Budget for everything at once: postgres 512M + neo4j 1G + ml 768M + api 384M + web 512M ≈ 3.2 GB.
+#   docker compose --profile app up -d      -> everything: postgres, neo4j, ml, api, web (`make up`)
+# Stage 6 will add "search" (elasticsearch).
+# Budget for everything at once: postgres 512M + neo4j 768M + ml 384M + api 384M + web 256M ≈ 2.3 GB.
 
 name: skillgraph
 
@@ -35,18 +36,17 @@ services:
 
   neo4j:
     image: neo4j:5-community
-    profiles: ["graph"]
+    profiles: ["graph", "app"]  # the app uses it, so "app" starts it too
     environment:
       # neo4j/<password>; Neo4j 5 requires at least 8 characters.
       NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:-skillgraph_dev}
       # Neo4j sizes its heap from the HOST's RAM by default and would ignore the container limit.
-      # Pin heap + page cache so they fit inside the container limit WITH room for the JVM's
-      # off-heap memory (metaspace, threads, direct buffers ~300-400 MB). At heap 512m +
-      # pagecache 256m under a 1G limit it hit the ceiling and thrashed: 500% CPU, 1-minute
-      # queries (LEARNING.md -> Stage 3 -> What broke). Initial = max avoids heap resizing.
-      NEO4J_server_memory_heap_initial__size: 512m
-      NEO4J_server_memory_heap_max__size: 512m
-      NEO4J_server_memory_pagecache_size: 128m
+      # Sized to the DATA, not to "what fits": the graph is ~100 nodes, so 256m heap + 64m page cache
+      # is plenty. A bigger heap on a laptop that's paging to disk makes the JVM's garbage collector
+      # thrash (500 % CPU, 5 s queries timing out): LEARNING.md -> Stage 3 and Stage 5 -> What broke.
+      NEO4J_server_memory_heap_initial__size: 256m
+      NEO4J_server_memory_heap_max__size: 256m
+      NEO4J_server_memory_pagecache_size: 64m
     ports:
       - "${NEO4J_HTTP_PORT:-7474}:7474"   # browser UI
       - "${NEO4J_BOLT_PORT:-7687}:7687"   # bolt protocol used by the driver
@@ -61,7 +61,90 @@ services:
     deploy:
       resources:
         limits:
-          memory: 1536M
+          memory: 768M
+          # The JVM sizes its GC thread pool from the CPUs it sees; capping them stops Neo4j from
+          # taking every core of the laptop during garbage collection.
+          cpus: "2.0"
+
+  # ---------------------------------------------------------------- app services (Stage 5)
+  ml:
+    build: ./services/ml
+    profiles: ["app"]
+    environment:
+      LLM_PROVIDER: ${LLM_PROVIDER:-fake}   # "fake" needs no key; set groq + GROQ_API_KEY in .env
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_MODEL: ${GROQ_MODEL:-}
+    # Internal only: the browser never calls the ML service, so no port is published.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          memory: 384M
+
+  api:
+    build: ./apps/api
+    profiles: ["app"]
+    environment:
+      NODE_ENV: production
+      # Service names are hostnames on the Compose network: "postgres", "neo4j", "ml".
+      DATABASE_URL: postgres://${POSTGRES_USER:-skillgraph}:${POSTGRES_PASSWORD:-skillgraph_dev}@postgres:5432/${POSTGRES_DB:-skillgraph}
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET (32+ chars) in .env}  # fail fast, never a default secret
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-1h}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:3000}
+      ML_SERVICE_URL: http://ml:8000
+      NEO4J_URI: bolt://neo4j:7687
+      NEO4J_USER: neo4j
+      NEO4J_PASSWORD: ${NEO4J_PASSWORD:-skillgraph_dev}
+    ports:
+      - "${API_PORT:-4000}:4000"
+    depends_on:
+      postgres:
+        condition: service_healthy   # migrations run at start, so the DB must accept connections
+      ml:
+        condition: service_healthy
+      neo4j:
+        condition: service_healthy
+        required: false              # the API degrades without the graph, so don't block on it
+    healthcheck:
+      # node:22-slim has no curl; Node's built-in fetch does the job.
+      test: ["CMD", "node", "-e", "fetch('http://localhost:4000/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+    deploy:
+      resources:
+        limits:
+          memory: 384M
+
+  web:
+    build:
+      context: ./apps/web
+      args:
+        # Baked into the browser bundle at build time. The BROWSER calls this, so it's the host
+        # address of the API, not the internal "http://api:4000".
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:4000}
+    profiles: ["app"]
+    ports:
+      - "${WEB_PORT:-3000}:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3000/login').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          memory: 256M
 
 # Named volumes: data survives `docker compose down` (only `down -v` deletes it).
 volumes:

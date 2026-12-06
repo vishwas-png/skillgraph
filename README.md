@@ -2,9 +2,32 @@
 
 Match a resume to a job description. An LLM extracts skills as schema-validated JSON, a Neo4j skill graph gives partial credit for related skills, and a deterministic formula in code computes the score. The LLM only explains it.
 
-> **Status:** Stage 4 done (Next.js frontend). See `LEARNING.md` → Progress log.
+[![CI](../../actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
+
+> **Status:** v1 done (Stages 0–5). Study guide: [`LEARNING.md`](LEARNING.md) / [`docs/LEARNING.pdf`](docs/LEARNING.pdf).
 
 ![Match result](docs/screenshots/match-result.png)
+
+## Quickstart (Docker, ~2.3 GB RAM)
+
+Requirements: Docker Desktop (Compose v2.20+). No API key needed: the ML service uses a deterministic fake LLM by default.
+
+```bash
+cp .env.example .env        # then set JWT_SECRET (32+ random chars; see the comment in the file)
+make up                     # or: docker compose --profile app up -d --build --wait
+make seed                   # or: docker compose exec api node dist/graph/seed.js   (related-skill edges)
+```
+
+Open **http://localhost:3000**, register, add a resume (PDF or text) and a job, then click **Match**.
+
+| Service | URL | Notes |
+|---|---|---|
+| Web (Next.js) | http://localhost:3000 | |
+| API (Express) | http://localhost:4000/health | |
+| Neo4j browser | http://localhost:7474 | user `neo4j`, password from `.env` |
+| ML (FastAPI) | internal only (`ml:8000`) | the browser never calls it |
+
+Stop with `make down` (data stays in named volumes). Use a real LLM: set `LLM_PROVIDER=groq`, `GROQ_API_KEY` and `GROQ_MODEL` in `.env`, then `make up` again.
 
 ## Architecture
 
@@ -17,60 +40,40 @@ flowchart LR
     A -. outbox worker .-> N
 ```
 
-More detail: [`docs/architecture.md`](docs/architecture.md) · [`docs/data-model.md`](docs/data-model.md) · [`docs/api.md`](docs/api.md) · [`docs/decisions/`](docs/decisions/)
+One match: the API loads both skill lists from Postgres → asks Neo4j which skills you have are related to the missing ones → `computeMatchScore` (pure function) → the LLM explains the fixed score → the result is saved as a snapshot. If Neo4j is down the score uses exact matches only; if the LLM is down the match is saved without an explanation.
 
-## Quickstart (Stage 0)
+More: [`docs/architecture.md`](docs/architecture.md) · [`docs/data-model.md`](docs/data-model.md) · [`docs/api.md`](docs/api.md) · [`docs/decisions/`](docs/decisions/) · [`docs/interview.md`](docs/interview.md)
 
-Requirements: Docker Desktop, Git Bash.
+## Develop without Docker for the apps
 
 ```bash
-cp .env.example .env                          # defaults work for local dev
-docker compose up -d --wait                   # Postgres only  (~512 MB)
-docker compose --profile graph up -d --wait   # + Neo4j        (~1 GB more)
-bash scripts/stage0-check.sh                  # apply schema to a throwaway DB + run schema tests
-docker compose --profile graph down           # stop (data kept in named volumes)
+docker compose --profile graph up -d --wait      # Postgres + Neo4j only
+cd apps/api && npm install && npm run migrate && npm run seed && npm run dev   # :4000
+cd services/ml && python -m venv .venv && .venv/Scripts/pip install -r requirements-dev.txt \
+  && .venv/Scripts/python -m uvicorn app.main:app --reload --port 8000        # macOS/Linux: .venv/bin/
+cd apps/web && npm install && npm run dev                                      # :3000
 ```
 
-Neo4j browser: http://localhost:7474 (user `neo4j`, password from `.env`).
+## Tests
 
-### Low on RAM?
-- Start only what you need: no profile = Postgres only. Add `--profile graph` from Stage 3.
-- **Neo4j AuraDB Free** works as a backup: create an instance at console.neo4j.io, put its `neo4j+s://…` URI and password in `.env`, and skip `--profile graph`.
-- Cap Docker Desktop's WSL VM in `%UserProfile%\.wslconfig`:
-  ```ini
-  [wsl2]
-  memory=5GB
-  ```
-  Then run `wsl --shutdown` and restart Docker Desktop.
+```bash
+make graph      # the API's integration tests use the real skillgraph_test DB and Neo4j
+make test       # API (Vitest + supertest), ML (pytest), web (Vitest)
+```
+
+CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs lint, type-check and tests for each service, with Postgres and Neo4j as service containers, then builds the three Docker images.
+
+## Low on RAM?
+- Start only what you need: no profile = Postgres only; `--profile graph` adds Neo4j; `--profile app` runs everything.
+- **Neo4j AuraDB Free** works as a backup: put its `neo4j+s://…` URI and password in `.env` and skip the local Neo4j.
+- Cap Docker Desktop's WSL VM in `%UserProfile%\.wslconfig` (`[wsl2]` then `memory=5GB`), run `wsl --shutdown`, restart Docker Desktop.
 
 ## Repo layout
 ```
-apps/api/      Express + TS API (migrations/, src/, tests/)
-apps/web/      Next.js frontend (Stage 4)
-services/ml/   FastAPI skill extraction + classifier (Stages 2, 7)
-docs/          architecture, data model, API, ADRs, interview prep
+apps/api/      Express + TS API (migrations/, src/{routes,services,db,graph,scoring,worker}, tests/)
+apps/web/      Next.js frontend
+services/ml/   FastAPI skill extraction (+ classifier in Stage 7)
+docs/          architecture, data model, API, ADRs, interview prep, LEARNING.pdf, screenshots
 infra/         container init scripts
-scripts/       dev/check scripts
+.github/       CI workflow
 ```
-
-## API (Stage 1)
-
-```bash
-cp .env.example .env            # then set JWT_SECRET (see the comment in the file)
-docker compose up -d --wait     # Postgres
-cd apps/api && npm install
-npm run migrate                 # applies migrations/ to DATABASE_URL
-npm run dev                     # http://localhost:4000  (try GET /health)
-npm test                        # unit + integration tests (uses the skillgraph_test DB)
-```
-
-## ML service (Stage 2)
-
-```bash
-cd services/ml
-python -m venv .venv && .venv/Scripts/pip install -r requirements-dev.txt   # macOS/Linux: .venv/bin/
-.venv/Scripts/python -m uvicorn app.main:app --reload --port 8000           # LLM_PROVIDER=fake by default
-.venv/Scripts/python -m pytest                                              # tests (no key needed)
-.venv/Scripts/python scripts/eval_golden.py                                 # after you label golden/
-```
-Use Groq: set `LLM_PROVIDER=groq`, `GROQ_API_KEY` and `GROQ_MODEL` in `.env` (load it into your shell first).
