@@ -1,0 +1,70 @@
+{
+  "_comment": "Fill in by hand. See README.md. Empty lists = not labelled yet; the script skips those documents.",
+  "documents": [
+    {
+      "id": "resume-1",
+      "kind": "resume",
+      "file": "resume-1.txt",
+      "skills": []
+    },
+    {
+      "id": "resume-2",
+      "kind": "resume",
+      "file": "resume-2.txt",
+      "skills": []
+    },
+    {
+      "id": "resume-3",
+      "kind": "resume",
+      "file": "resume-3.txt",
+      "skills": []
+    },
+    {
+      "id": "resume-4",
+      "kind": "resume",
+      "file": "resume-4.txt",
+      "skills": []
+    },
+    {
+      "id": "resume-5",
+      "kind": "resume",
+      "file": "resume-5.txt",
+      "skills": []
+    },
+    {
+      "id": "job-1",
+      "kind": "job",
+      "file": "job-1.txt",
+      "skills": [],
+      "nice_to_have": []
+    },
+    {
+      "id": "job-2",
+      "kind": "job",
+      "file": "job-2.txt",
+      "skills": [],
+      "nice_to_have": []
+    },
+    {
+      "id": "job-3",
+      "kind": "job",
+      "file": "job-3.txt",
+      "skills": [],
+      "nice_to_have": []
+    },
+    {
+      "id": "job-4",
+      "kind": "job",
+      "file": "job-4.txt",
+      "skills": [],
+      "nice_to_have": []
+    },
+    {
+      "id": "job-5",
+      "kind": "job",
+      "file": "job-5.txt",
+      "skills": [],
+      "nice_to_have": []
+    }
+  ]
+}

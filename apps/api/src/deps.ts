@@ -2,8 +2,10 @@
 // Tests build the app with the real test DB but a fake ML client / fake graph ("dependency injection").
 import type { Config } from "./config.js";
 import type { Db } from "./db/pool.js";
+import type { MlClient } from "./services/mlClient.js";
 
 export interface AppDeps {
   config: Config;
   db: Db;
+  ml: MlClient;
 }

@@ -1,0 +1,12 @@
+# pyproject.toml — tool config for the ML service (ruff lint/format + pytest). Not a package build file.
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+# E/F: pyflakes + pycodestyle, I: import order, B: likely bugs, UP: modern syntax, N: naming
+select = ["E", "F", "I", "B", "UP", "N"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = ["ignore:Using `httpx`"]

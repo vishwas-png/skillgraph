@@ -5,7 +5,8 @@ import { notFound } from "../errors.js";
 import type { Page } from "./pagination.js";
 import { enqueueGraphSync, upsertSkillIds } from "./skills.js";
 
-export type SkillLevel = "beginner" | "intermediate" | "advanced" | "expert";
+import type { SkillLevel } from "./mlClient.js";
+export type { SkillLevel };
 
 export interface ResumeSkill {
   name: string;

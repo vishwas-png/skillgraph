@@ -2,6 +2,7 @@
 import request from "supertest";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../../src/app.js";
+import { FakeMl } from "../fakes.js";
 import {
   bearer,
   JOB_TEXT,
@@ -13,7 +14,7 @@ import {
 } from "../helpers.js";
 
 const db = testPool();
-const app = createApp({ config: testConfig(), db });
+const app = createApp({ config: testConfig(), db, ml: new FakeMl() });
 
 beforeEach(() => resetDb(db));
 afterAll(() => db.end());
@@ -27,7 +28,8 @@ describe("/resumes", () => {
     const first = await createResume(token, "first");
     const second = await createResume(token, "second");
     expect(first.status).toBe(201);
-    expect(first.body).toMatchObject({ title: "first", source: "text", skills: [] });
+    expect(first.body).toMatchObject({ title: "first", source: "text" });
+    expect(first.body.skills.map((s: { name: string }) => s.name)).toContain("python");
 
     const list = await request(app).get("/resumes").set(bearer(token));
     expect(list.status).toBe(200);

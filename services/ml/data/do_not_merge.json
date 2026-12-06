@@ -1,0 +1,14 @@
+{
+  "_comment": "Pairs that look or sound alike but are DIFFERENT skills. The fuzzy-match step never merges these, whatever the similarity score. Merging them would silently give credit for the wrong skill.",
+  "pairs": [
+    ["java", "javascript"],
+    ["c", "c++"], ["c", "c#"], ["c++", "c#"],
+    ["react", "react native"],
+    ["angular", "angularjs"],
+    ["sql", "nosql"], ["mysql", "nosql"],
+    ["javascript", "typescript"],
+    ["spring", "spring boot"],
+    ["scala", "scale"],
+    ["go", "google"]
+  ]
+}

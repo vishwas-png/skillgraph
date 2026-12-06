@@ -2,7 +2,7 @@
 
 Match a resume to a job description. An LLM extracts skills as schema-validated JSON, a Neo4j skill graph gives partial credit for related skills, and a deterministic formula in code computes the score. The LLM only explains it.
 
-> **Status:** Stage 1 done (Express API, JWT auth, Postgres). See `LEARNING.md` → Progress log.
+> **Status:** Stage 2 done (API + ML skill extraction, FakeLLM by default). See `LEARNING.md` → Progress log.
 
 ## Architecture
 
@@ -61,3 +61,14 @@ npm run migrate                 # applies migrations/ to DATABASE_URL
 npm run dev                     # http://localhost:4000  (try GET /health)
 npm test                        # unit + integration tests (uses the skillgraph_test DB)
 ```
+
+## ML service (Stage 2)
+
+```bash
+cd services/ml
+python -m venv .venv && .venv/Scripts/pip install -r requirements-dev.txt   # macOS/Linux: .venv/bin/
+.venv/Scripts/python -m uvicorn app.main:app --reload --port 8000           # LLM_PROVIDER=fake by default
+.venv/Scripts/python -m pytest                                              # tests (no key needed)
+.venv/Scripts/python scripts/eval_golden.py                                 # after you label golden/
+```
+Use Groq: set `LLM_PROVIDER=groq`, `GROQ_API_KEY` and `GROQ_MODEL` in `.env` (load it into your shell first).

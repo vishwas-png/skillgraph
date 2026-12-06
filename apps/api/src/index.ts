@@ -3,10 +3,12 @@ import { createApp } from "./app.js";
 import { loadConfig } from "./config.js";
 import { createPool } from "./db/pool.js";
 import { logger } from "./logger.js";
+import { HttpMlClient } from "./services/mlClient.js";
 
 const config = loadConfig();
 const db = createPool(config.DATABASE_URL);
-const app = createApp({ config, db });
+const ml = new HttpMlClient(config.ML_SERVICE_URL, config.ML_TIMEOUT_MS);
+const app = createApp({ config, db, ml });
 
 const server = app.listen(config.API_PORT, () => {
   logger.info("api listening", { port: config.API_PORT, env: config.NODE_ENV });

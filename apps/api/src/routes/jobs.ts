@@ -1,8 +1,9 @@
-// jobs.ts — /jobs routes (protected). Same structure as resumes.ts.
+// jobs.ts — /jobs routes (protected). Same structure as resumes.ts: extract skills, then save.
 import { Router } from "express";
 import { z } from "zod";
 import type { AppDeps } from "../deps.js";
 import { parse } from "../middleware/validate.js";
+import { dedupeJobSkills } from "../services/dedupe.js";
 import { pageQuery } from "../services/pagination.js";
 import { createJob, deleteJob, getJob, listJobs } from "../services/jobService.js";
 import { idParam } from "./params.js";
@@ -17,16 +18,18 @@ const jobBody = z.object({
     .max(50_000),
 });
 
-export function jobsRouter({ db }: AppDeps): Router {
+export function jobsRouter({ db, ml }: AppDeps): Router {
   const router = Router();
 
   router.post("/", async (req, res) => {
     const body = parse(jobBody, req.body, "request body");
+    // Extraction BEFORE the transaction (see resumes.ts).
+    const skills = dedupeJobSkills(await ml.extract(body.description, "job", req.id));
     const job = await createJob(db, req.userId!, {
       title: body.title,
       company: body.company || null,
       description: body.description,
-      skills: [], // Stage 2 fills this from the ML service
+      skills,
     });
     res.status(201).json(job);
   });

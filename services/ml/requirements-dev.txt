@@ -1,0 +1,4 @@
+# requirements-dev.txt — test + lint tools (not installed in the production image).
+-r requirements.txt
+pytest>=8
+ruff>=0.6
