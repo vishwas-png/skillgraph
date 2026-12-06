@@ -2,7 +2,9 @@
 
 Match a resume to a job description. An LLM extracts skills as schema-validated JSON, a Neo4j skill graph gives partial credit for related skills, and a deterministic formula in code computes the score. The LLM only explains it.
 
-> **Status:** Stage 3 done (Neo4j skill graph, match score, outbox sync). See `LEARNING.md` → Progress log.
+> **Status:** Stage 4 done (Next.js frontend). See `LEARNING.md` → Progress log.
+
+![Match result](docs/screenshots/match-result.png)
 
 ## Architecture
 

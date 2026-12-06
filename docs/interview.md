@@ -46,3 +46,9 @@ _To be written from real results in Stage 7. No numbers until they exist._
 
 ### What would you do differently with more time?
 _Fill in honestly at the v1 checkpoint._
+
+### Where do you store the token, and what attacks does that expose you to? *(Stage 4)*
+localStorage (`apps/web/src/lib/token.ts`). Any script on the page can read it, so an XSS bug could steal it; there's no CSRF risk because the browser never sends it automatically. Mitigations: 1 h expiry, React escapes all rendered text, no `dangerouslySetInnerHTML`, and the API verifies every token. In production I'd move to an httpOnly, `SameSite=Lax` cookie (invisible to JS) and add CSRF protection, at the cost of cookie-aware CORS.
+
+### Why TanStack Query instead of `useEffect` + `fetch`? *(Stage 4)*
+It gives caching, request de-duplication, loading/error states and retries, and it avoids the race conditions of hand-written effects. All keys live in `lib/queries.ts`; each mutation invalidates exactly what it changed (creating a match writes the result into the cache with `setQueryData` and marks only the history list stale).

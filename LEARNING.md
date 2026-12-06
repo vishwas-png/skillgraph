@@ -39,6 +39,7 @@
 | Dec 6 | 1 | done: 35 tests passed, 0 failed (unit + integration vs real Postgres); typecheck/lint clean | |
 | Dec 6 | 2 | done: ML 83 pytest passed; API 53 passed. Groq client NOT yet run live (no key). Golden set waiting for your labels | |
 | Dec 6 | 3 | done: API 86 tests passed (incl. 4 against real Neo4j, property tests on 2,000 cases); worker verified live | |
+| Dec 6 | 4 | done: web 14 unit tests passed; lint/typecheck/build clean; full flow verified once in headless Chrome | |
 
 ---
 
@@ -1525,14 +1526,19 @@ So Stage 7 isn't all new in the last week. One topic per day, in order:
 - Loading/error/empty states; accessibility basics
 
 ### Decisions
-
 | Decision | Why | Alternatives rejected and why |
 |---|---|---|
-| Next.js | Common in job listings; routing and build tooling included. | Vite + React: simpler SPA, also fine. Plain HTML: not enough for a portfolio. |
-| TanStack Query | Handles caching, refetching, loading/error states for server data. | `useEffect` + `fetch`: race conditions, duplicated code. Redux for server data: too much boilerplate. |
-| httpOnly cookie for the token (or justify localStorage) | JS can't read it → XSS can't steal it. Needs CSRF care (SameSite). | localStorage: simple but exposed to XSS. |
-| Invalidate `['matches']` after creating a match | History shows the new item without manual refetch. | Manual state updates everywhere: error-prone. |
-| Minimal UI library (e.g. Tailwind) | Fast, consistent styling. | Heavy component library: more to learn, less control. |
+| Next.js 16 App Router, pages as client components | Common in job listings. Data needs the token from localStorage, which only exists in the browser, so pages fetch on the client. `layout.tsx` stays a server component. | Server components fetching data: they'd need the token on the server (cookie). Vite + React SPA: also fine, less common in listings. |
+| TanStack Query for all server data | Caching, loading/error states, retries and invalidation for free. | `useEffect` + `fetch`: race conditions, duplicated loading/error code. Redux: boilerplate for what is a cache. |
+| **Token in localStorage** (`lib/token.ts`) | Works with the existing Bearer-token API and a different origin (3000 → 4000) with no cookie/CSRF setup. Mitigations: 1 h expiry, React escapes all text (no `dangerouslySetInnerHTML`), the UI drops an expired token before using it. | **httpOnly cookie:** JS can't read it, so XSS can't steal it; but needs `SameSite`/CSRF handling, `credentials: "include"`, and cookie-aware CORS. The stronger choice for production, listed as a next step. |
+| One API client (`lib/api.ts`) with an `ApiError` | Every page handles errors the same way; the 401 → logout rule lives in one place. | `fetch` in each component: inconsistent errors. axios: `fetch` is built in. |
+| Query keys in one object (`lib/queries.ts → keys`) | A typo can't create a second cache entry; invalidation is easy to audit. | String literals scattered in components. |
+| Mutations invalidate only what changed; createMatch also `setQueryData` | The result page opens instantly, with no refetch; history updates. | Invalidate everything: wasteful refetches. Manual state: error-prone. |
+| `retry` only for network/5xx, once | Retrying a 404 or 401 can't help and delays the error message. | Default 3 retries: slow, useless errors. |
+| Tailwind v4 | Fast, consistent styling, no component library to learn. | MUI/Chakra: heavy, more to explain. |
+| `output: "standalone"` | Small Docker image in Stage 5. | Full `node_modules` in the image: hundreds of MB more. |
+| Unit tests for `lib/` (Vitest, node env) + a real-browser E2E run | Logic is tested fast; the full flow was checked once in headless Chrome (screenshots in `docs/screenshots/`). | React Testing Library for every page: more setup, mostly re-tests React. Playwright in CI: Stage 5+ candidate. |
+
 
 ### Search / ask-an-AI queries
 - `next.js app router server components vs client components`
@@ -1552,12 +1558,164 @@ So Stage 7 isn't all new in the last week. One topic per day, in order:
 5. **Server vs client components — which did you use where?**
 
 ### Code map (Claude Code fills this in)
-_Expected entries:_ the providers setup (QueryClient), the API client + token handling, each page, the query keys and invalidation, the upload form, the match result view.
+#### `createApiClient()` + `ApiError` + `errorMessage()` — `apps/web/src/lib/api.ts`
+**What it does:** The only place the frontend calls the API. It adds the Bearer token, sends JSON or `FormData`, and turns the API's `{error:{code,message,details}}` into an `ApiError`. A 401 on a logged-in request calls `onUnauthorized` (log out).
+**How it works:**
+1. `request(method, path, body)`: build headers; set `Content-Type: application/json` only for non-FormData bodies.
+2. `fetch` throws (server down, CORS) → `ApiError(0, "NETWORK_ERROR")`.
+3. 204 → `undefined`. Not ok → read the error body → if 401 with a token and the path isn't `/auth/*`, call `onUnauthorized()` → throw `ApiError`.
+4. One method per route (`login`, `createResumeFromFile`, `createMatch`, …).
+5. `errorMessage(err)` maps codes the user can act on to plain words (`ML_TIMEOUT` → "Nothing was saved; please try again").
+**Why this way:** Consistent errors on every page; the auth rule lives in one place; `fetchImpl` is injectable, so it's tested without a server.
+**Not chosen:** Calling `fetch` in components. axios. Generating a client from OpenAPI: good at scale, overkill for 13 routes.
+**Read the code and answer:**
+1. Why is `Content-Type` NOT set for uploads?
+2. What if the 401 rule also applied to `/auth/login`?
+3. "How does your frontend handle an expired token?"
+<details><summary>Answers</summary>
 
-_(entries go here)_
+1. The browser must set `multipart/form-data; boundary=…` itself; a hand-written header has no boundary and the server can't parse the parts (`api.test.ts → "sends uploads as FormData…"`).
+2. A wrong password on the login page would trigger "log out" logic, which is confusing but harmless; the test asserts it doesn't happen.
+3. Two layers: on load, `isExpired()` drops an expired token from localStorage; if one expires mid-session, the API answers 401 "Token expired", the client calls `logout()`, and `RequireAuth` redirects to /login.
+</details>
+
+**Search these:** `fetch api error handling best practices`, `multipart form data boundary content-type fetch`, `jwt expired token frontend handling`
+
+#### Token storage — `apps/web/src/lib/token.ts`
+**What it does:** Reads, writes and clears the JWT in localStorage; `tokenExpiry`/`isExpired` read the `exp` claim (without verifying, which is the API's job).
+**How it works:**
+1. `createTokenStore(storage)`: `storage` is `window.localStorage` in the browser and `null` during server rendering (then every call is a no-op).
+2. `tokenExpiry`: split on `.`, base64url-decode the payload, read `exp`; any problem → `null`.
+3. `isExpired`: missing/unreadable `exp` counts as expired.
+**Why this way:** Simple and works cross-origin with the Bearer API. The trade-off is written in the header comment and the Decisions table.
+**Not chosen:** httpOnly cookie (see Decisions): safer against XSS, needs CSRF protection. sessionStorage: same XSS exposure, but logs you out per tab.
+**Read the code and answer:**
+1. Why does the store accept `null`?
+2. If an attacker edits `exp` in localStorage to the year 2100, what happens?
+3. "localStorage vs httpOnly cookie for JWTs?"
+<details><summary>Answers</summary>
+
+1. Next.js renders pages on the server first, where `window` doesn't exist; `null` makes the code safe there.
+2. The UI thinks it's logged in, but the signature no longer matches, so the API returns 401 "Invalid token" → logout. The client-side check is only for UX.
+3. localStorage: readable by any JS on the page, so an XSS bug can steal it; no CSRF problem because it's sent manually. httpOnly cookie: invisible to JS, sent automatically, so you need SameSite/CSRF tokens. We chose localStorage for simplicity and keep XSS risk low; the cookie is the production upgrade.
+</details>
+
+**Search these:** `httponly cookie vs localstorage jwt security`, `XSS vs CSRF difference`, `jwt structure header payload signature base64url`
+
+#### `AuthProvider`, `useAuth`, `RequireAuth` — `apps/web/src/lib/auth.tsx`
+**What it does:** React context with `token`, `ready`, `login`, `logout` and the `api` client. `RequireAuth` wraps protected pages and redirects to /login when there's no token.
+**How it works:**
+1. On mount, read the token from localStorage (drop it if expired), then `ready = true`.
+2. `login(t)` / `logout()` update both localStorage and React state, so every component re-renders.
+3. `api` is created once (`useMemo`), reading the token at request time, with `onUnauthorized = logout`.
+4. `RequireAuth`: not ready or no token → "Loading…"; once ready with no token → `router.replace("/login")`.
+**Why this way:** `ready` prevents a flash of the login page (and a hydration mismatch) before localStorage is read.
+**Not chosen:** Next.js middleware redirects: middleware runs on the server and can't see localStorage. NextAuth: a lot of machinery for one JWT.
+**Read the code and answer:**
+1. Why `router.replace` and not `router.push`?
+2. What if the token were read during render instead of in `useEffect`?
+3. "How do you protect routes in your frontend? Is that security?"
+<details><summary>Answers</summary>
+
+1. So Back doesn't return to a protected page that would just redirect again.
+2. The server render has no localStorage (logged out), the client render does (logged in): different HTML, a hydration error.
+3. `RequireAuth` is UX only; anyone can call the API directly. The real protection is the API: `requireAuth` on every protected router plus `user_id` scoping in every query.
+</details>
+
+**Search these:** `react context authentication pattern`, `next.js hydration mismatch localStorage`, `client side route protection is not security`
+
+#### Query keys + hooks — `apps/web/src/lib/queries.ts`, `src/app/providers.tsx`
+**What it does:** Every `useQuery`/`useMutation` in one file, with all query keys in `keys`. Each mutation invalidates exactly the queries whose data it changed. `providers.tsx` creates the `QueryClient` (staleTime 30 s, retry once on network/5xx only).
+**How it works:**
+1. Keys: `["resumes"]`, `["jobs"]`, `["matches"]`, `["matches", id]`, `["topJobs", resumeId]`.
+2. `useCreateResume` → invalidate `resumes`. `useCreateJob` → `jobs` + every `topJobs`. Deletes → their list + `matches` (cascade-deleted on the server).
+3. `useCreateMatch` → `setQueryData(["matches", id], match)` so the result page renders with no request, then invalidate `["matches"]` with `exact: true` (the list only).
+4. `useMatch` has `staleTime: Infinity`: a saved match is a snapshot and never changes.
+**Why this way:** The cache is the single source of server data in the UI; invalidation rules are visible in one place.
+**Not chosen:** Optimistic updates for creates: the server computes skills/score, so there's nothing correct to show early. Refetching everything after every mutation.
+**Read the code and answer:**
+1. After creating a match, which network requests happen when the result page opens?
+2. What if `useCreateJob` didn't invalidate `["topJobs"]`?
+3. "What happens in the cache when a user creates a new match?"
+<details><summary>Answers</summary>
+
+1. None for the match itself (it's in the cache via `setQueryData`). The history list refetches only when a component using it is mounted.
+2. The "best jobs" panel would show a stale ranking without the new job for up to 30 s (staleTime).
+3. The match is written into `["matches", id]`, the history list `["matches"]` is marked stale and refetched when next shown; nothing else is touched.
+</details>
+
+**Search these:** `tanstack query query keys invalidation explained`, `tanstack query setQueryData after mutation`, `staleTime vs gcTime tanstack query`, `server state vs client state react`
+
+#### Dashboard — `apps/web/src/app/dashboard/page.tsx`
+**What it does:** The main flow on one page: add a resume (PDF/.txt upload or pasted text), add a job, pick one of each, Match → go to the result. After picking a resume it shows "Your best jobs" (top-jobs endpoint).
+**How it works:**
+1. `ResumeForm`: a file → `FormData` upload; otherwise text. The submit button is disabled until a title and ≥ 50 chars (or a file) are given (the API validates again). On success, the form resets (`key` bump clears the file input) and the extracted skills are listed.
+2. `JobForm`: title, optional company, description.
+3. `MatchPanel`: radio lists from `useResumes`/`useJobs`, each with loading/empty/error states; Match → `useCreateMatch` → `router.push(/matches/{id})`.
+**Why this way:** Each panel handles its own states, so one slow list doesn't block the page. Labels, fieldsets and legends make it usable with a keyboard and screen reader.
+**Not chosen:** A multi-step wizard: more pages for the same flow. Client-side PDF parsing: the server must parse anyway (never trust the client).
+**Read the code and answer:**
+1. How is the file input cleared after a successful upload?
+2. What does the user see if the ML service is down when saving a resume?
+3. "How does a file upload work from browser to database in your app?"
+<details><summary>Answers</summary>
+
+1. The form has `key={formKey}`; bumping it makes React remount the form, and a fresh file input is empty (file inputs can't be cleared by setting state).
+2. The API returns 502/503/504; `errorMessage` shows "Skill extraction is unavailable right now. Nothing was saved; please try again."
+3. `FormData` (title + file) → multer checks type/size in memory → ML service extracts text from the PDF → LLM extracts skills → one Postgres transaction saves the resume, skills and outbox row → 201 with skills → the list query is invalidated.
+</details>
+
+**Search these:** `react file upload multipart form data`, `react key prop remount reset form`, `accessible forms labels fieldset legend`
+
+#### Match result + history — `apps/web/src/app/matches/[id]/page.tsx`, `src/app/history/page.tsx`, `src/components/ScoreBadge.tsx`, `src/lib/format.ts`
+**What it does:** The result page shows the score, the explanation (or a note that it's missing), a graph-offline notice when `graphAvailable` is false, missing skills, related skills you have, and the breakdown table. History lists past matches, newest first, each linking to its result.
+**How it works:**
+1. `useParams()` → `useMatch(id)` → loading / error (404 for someone else's match) / content.
+2. `ScoreBadge`: colour band from `scoreTone` (≥ 75 % green, ≥ 50 % amber), but the number is always shown and read out by `aria-label` (colour is never the only signal).
+3. Breakdown table with `<caption>` and `scope="col"` headers; rows come pre-sorted by biggest gap (the API sorts).
+**Why this way:** Shows *why* the score is what it is, and is honest about degraded results.
+**Not chosen:** A chart: a table is easier to read for 5–15 skills and is accessible.
+**Read the code and answer:**
+1. Where does the order of the breakdown rows come from?
+2. What does the page show if `explanation` is null?
+3. "How did you handle accessibility?"
+<details><summary>Answers</summary>
+
+1. The API (`computeMatchScore` sorts by gap); the UI just renders it.
+2. "No explanation available… The score is unaffected." The score is never missing.
+3. Real `<label>`s on every input, fieldset/legend for the radio groups, `role="status"`/`role="alert"` for loading/error, a table caption and header scopes, visible focus outlines, `lang="en"`, and the score is never shown by colour alone.
+</details>
+
+**Search these:** `next.js useParams dynamic route client component`, `accessible data table caption scope`, `wcag use of color`
+
+#### Tests — `apps/web/tests/api.test.ts`, `tests/format_token.test.ts`
+**What it does:** 14 Vitest unit tests: the API client with a fake `fetch` (headers, FormData, error shape, 401 rule, 204, network errors, messages), the formatters and the token store. Plus one manual end-to-end run in headless Chrome (puppeteer-core, not in the repo): register → resume → job → match → result → history → reload.
+**How it works:** `createApiClient({ fetchImpl: fakeFetch(...) })`; JWTs for `isExpired` are built in the test from a payload.
+**Why this way:** The logic that can break silently is tested fast; the full flow was checked once for real, and Stage 5's Compose stack makes it repeatable.
+**Not chosen:** Snapshot tests of pages: brittle, they test markup rather than behaviour.
+**Read the code and answer:**
+1. Which test proves a wrong password doesn't log you out?
+2. What if `fakeFetch` returned a body for 204?
+3. "How did you test the frontend?"
+<details><summary>Answers</summary>
+
+1. `api.test.ts → "logs out on a 401 from a logged-in request, but not on a failed login"`.
+2. `new Response(body, {status: 204})` throws: a 204 can't have a body. That's why the fake passes `null`.
+3. Unit tests for the client/auth/format logic, and a real-browser run of the main flow. Next step: a Playwright test in CI against the Compose stack.
+</details>
+
+**Search these:** `vitest mock fetch`, `testing pyramid frontend`, `playwright vs puppeteer`
+
 
 ### Reading order
-_(Claude Code fills this in: files to open, in order, starting from the entry point)_
+1. `apps/web/src/app/layout.tsx` → `providers.tsx` — the app shell and the QueryClient.
+2. `apps/web/src/lib/types.ts` — the API shapes (compare with `docs/api.md`).
+3. `apps/web/src/lib/token.ts` → `lib/api.ts` → `lib/auth.tsx` — token, API client, auth context.
+4. `apps/web/src/lib/queries.ts` — every query key and the invalidation rules.
+5. `apps/web/src/components/` — `Field`, `States`, `ScoreBadge`, `Nav`, `AuthForm`.
+6. Pages: `app/page.tsx` → `login`/`register` → `dashboard/page.tsx` → `matches/[id]/page.tsx` → `history/page.tsx`.
+7. Tests: `apps/web/tests/api.test.ts`, `format_token.test.ts`. Screenshots: `docs/screenshots/`.
+
 
 ### Check yourself after reading
 - [ ] I can explain query keys and invalidation
@@ -1571,7 +1729,19 @@ _(Claude Code fills this in: files to open, in order, starting from the entry po
 - Make the API return 500 — does the UI show a useful message?
 
 ### What broke and how it was fixed
-_(Claude Code fills this in: symptom → cause → fix → lesson)_
+**1. The E2E run timed out on "Save resume" though the fields were filled**
+- **Symptom:** in headless Chrome the textarea showed the text, but the Save button stayed disabled.
+- **Cause:** puppeteer's `locator.fill()` set the long textarea value without firing the input event React listens to, so React state (which drives `disabled`) stayed empty. Typing one key at a time updated it (checked with a small probe script).
+- **Fix:** the test types into textareas with `type()`. The app was fine.
+- **Lesson:** with controlled inputs, React state, not the DOM value, is the truth. When a test fails, first prove whether the app or the test is wrong.
+
+**2. Registration returned 500 and Neo4j calls timed out during the E2E run**
+- **Symptom:** `POST /auth/register` 500 ("Connection terminated due to connection timeout"), Postgres "statement timeout", Neo4j transaction timeouts, all at once.
+- **Cause:** the laptop had 0.8 GB of free RAM (Docker, Next, API, ML, headless Chrome and desktop apps). Nothing was wrong in the code. The timeouts worked as designed: requests failed fast with a clear error, and the match still worked without the graph (`graphAvailable: false`, visible in `docs/screenshots/match-result.png`).
+- **Fix:** none needed in code; the retry passed. For the demo, close heavy apps or run only `docker compose --profile graph` when needed.
+- **Observed design point:** the outbox worker calls Neo4j while holding its Postgres transaction (needed for `SKIP LOCKED`), so a slow Neo4j keeps one pooled connection busy for up to batch × 5 s. At scale: smaller batches, or claim rows with a lease (`status='processing', locked_until`) in a short transaction and call Neo4j outside it.
+- **Lesson:** timeouts on every external call turn "everything hangs" into "one feature degrades". That's the point of them.
+
 
 ### My notes
 
