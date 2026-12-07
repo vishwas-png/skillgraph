@@ -1,0 +1,215 @@
+{
+  "_comment": "Curated learning notes for the gap-advice chat (Stage 6). Hand-written summaries, NOT official documentation: the chat cites these entries by id. `skill` must be a canonical skill name (services/ml/data/aliases.json). Indexed into Elasticsearch by `npm run search:seed`.",
+  "entries": [
+    {
+      "id": "kubernetes-1",
+      "skill": "kubernetes",
+      "title": "Kubernetes: the core objects first",
+      "text": "Learn the few objects you use daily before anything else: Pod (one or more containers), Deployment (keeps N copies of a Pod running and rolls out new versions), Service (a stable address in front of Pods), ConfigMap and Secret (configuration), and readiness/liveness probes. Run a local cluster with kind or minikube and use kubectl get, describe, logs and apply -f. Practice project: deploy an app you already have in Docker Compose (API + database) as Deployments and Services, with a probe on the API's /health route."
+    },
+    {
+      "id": "kubernetes-2",
+      "skill": "kubernetes",
+      "title": "Kubernetes: from Docker Compose to manifests",
+      "text": "If you know Docker Compose you already know most ideas: each Compose service becomes a Deployment plus a Service, environment variables become a ConfigMap or Secret, healthchecks become probes, and named volumes become PersistentVolumeClaims. Learn resource requests and limits next, because they decide where Pods are scheduled. Databases are usually run as managed services in production instead of inside the cluster."
+    },
+    {
+      "id": "docker-1",
+      "skill": "docker",
+      "title": "Docker: images, containers and Compose",
+      "text": "An image is a read-only template built from a Dockerfile; a container is a running instance of it. Learn layer caching (copy the lockfile and install dependencies before copying source code), multi-stage builds (build tools stay out of the final image), running as a non-root user, and .dockerignore. Then learn Docker Compose: services, networks (the service name is the hostname), volumes, healthchecks and depends_on. Practice: containerise a two-service app and start it with one command."
+    },
+    {
+      "id": "react-1",
+      "skill": "react",
+      "title": "React: components, props and state",
+      "text": "Start with function components, props (inputs from the parent) and useState (data that changes and re-renders the component). Then learn useEffect for side effects, lists with keys, and controlled form inputs. Learn to keep server data out of component state by using a data-fetching library such as TanStack Query. Practice: a small CRUD app with a form, a list, and loading and error states."
+    },
+    {
+      "id": "react-2",
+      "skill": "react",
+      "title": "React: coming from another framework",
+      "text": "If you already know Vue or Angular, the main differences are: React is just the view layer, data flows one way through props, and you update state immutably instead of mutating objects. JSX is JavaScript, so loops and conditions are plain map() and ternaries. Next.js adds routing, server rendering and a build setup on top of React."
+    },
+    {
+      "id": "typescript-1",
+      "skill": "typescript",
+      "title": "TypeScript: types that catch bugs",
+      "text": "Learn basic types, interfaces and type aliases, union types and narrowing (if/typeof checks), generics for reusable functions, and strict mode. Type your API boundaries: validate untrusted input at runtime (for example with zod) and infer the TypeScript type from the schema, because types alone are erased at runtime. Practice: convert a small JavaScript project to strict TypeScript."
+    },
+    {
+      "id": "javascript-1",
+      "skill": "javascript",
+      "title": "JavaScript: the language core",
+      "text": "Focus on: let/const and scope, functions and closures, objects and arrays (map, filter, reduce), destructuring, modules (import/export), and asynchronous code with Promises and async/await. Understand the event loop: why a slow synchronous loop blocks everything. Practice: fetch data from a public API and render it, handling errors."
+    },
+    {
+      "id": "python-1",
+      "skill": "python",
+      "title": "Python: writing clean, typed code",
+      "text": "Learn the data structures (list, dict, set, tuple), comprehensions, functions with type hints, classes and dataclasses, exceptions, and virtual environments (venv + requirements.txt). Use pytest for tests and ruff for linting. Practice: a command-line tool or a small FastAPI service with tests."
+    },
+    {
+      "id": "postgresql-1",
+      "skill": "postgresql",
+      "title": "PostgreSQL: relational design and transactions",
+      "text": "Learn tables with primary and foreign keys, joins, indexes (and how to read EXPLAIN), transactions and what ACID means, unique constraints, and parameterised queries to prevent SQL injection. Then learn migrations: versioned SQL files applied in order. Practice: design a schema for users, posts and comments with the right constraints and indexes."
+    },
+    {
+      "id": "sql-1",
+      "skill": "sql",
+      "title": "SQL: queries you will be asked in interviews",
+      "text": "Practise SELECT with WHERE, JOIN (inner and left), GROUP BY with HAVING, ORDER BY with LIMIT, subqueries, and window functions such as ROW_NUMBER and RANK. Know the difference between WHERE and HAVING, and between INNER and LEFT JOIN. Practice: answer ten questions about a small sales dataset."
+    },
+    {
+      "id": "aws-1",
+      "skill": "aws",
+      "title": "AWS: the services most job posts mean",
+      "text": "Start with IAM (users, roles, least privilege), EC2 (virtual machines), S3 (object storage), RDS (managed databases), and how a VPC isolates networks. Then learn one deployment path, for example a container on ECS or a function on Lambda. Use the free tier and set a billing alarm first. Practice: deploy a small API with its database on managed services."
+    },
+    {
+      "id": "graphql-1",
+      "skill": "graphql",
+      "title": "GraphQL: one endpoint, typed queries",
+      "text": "GraphQL exposes one endpoint where the client asks for exactly the fields it needs. Learn the schema (types, queries, mutations), resolvers, and the N+1 query problem with its fix (batching, for example DataLoader). If you know REST, compare: GraphQL avoids over-fetching but makes caching and rate limiting harder. Practice: wrap an existing REST API in a small GraphQL server."
+    },
+    {
+      "id": "rest-api-1",
+      "skill": "rest api",
+      "title": "REST APIs: design that clients can rely on",
+      "text": "Learn resource-oriented URLs, the HTTP methods and which are idempotent, status codes (201, 204, 400, 401, 403, 404, 409, 422, 500), pagination, consistent error bodies, validation at the edge, and authentication with tokens. Practice: design and document the routes of a small app before writing code."
+    },
+    {
+      "id": "node.js-1",
+      "skill": "node.js",
+      "title": "Node.js: the runtime behind JavaScript servers",
+      "text": "Learn the event loop and non-blocking I/O, modules, npm and lockfiles, environment variables for configuration, and streams. Know why CPU-heavy work blocks a Node server and how worker threads or a separate service help. Practice: a small HTTP API with graceful shutdown on SIGTERM."
+    },
+    {
+      "id": "express-1",
+      "skill": "express",
+      "title": "Express: middleware and routing",
+      "text": "An Express app is a chain of middleware functions: each can read the request, respond, or call next(). Learn routers, error-handling middleware (four arguments), body parsing with size limits, CORS, and authentication middleware. Practice: a REST API with validation, a central error handler and integration tests with supertest."
+    },
+    {
+      "id": "fastapi-1",
+      "skill": "fastapi",
+      "title": "FastAPI: typed Python APIs",
+      "text": "FastAPI uses type hints and Pydantic models to validate requests and generate OpenAPI docs automatically. Learn path and body parameters, response models, dependency injection, async versus plain def routes (blocking calls belong in plain def), and testing with TestClient. Practice: a CRUD API with validation errors and tests."
+    },
+    {
+      "id": "ci-cd-1",
+      "skill": "ci/cd",
+      "title": "CI/CD: automating checks and releases",
+      "text": "Continuous integration runs lint, type checks and tests on every push so problems are caught early; continuous delivery automates building and releasing. Learn pipelines as code, caching dependencies, running integration tests against service containers, and keeping secrets in the CI provider's secret store. Practice: add a pipeline that blocks merging when tests fail."
+    },
+    {
+      "id": "github-actions-1",
+      "skill": "github actions",
+      "title": "GitHub Actions: workflows in your repo",
+      "text": "Workflows are YAML files in .github/workflows. Learn triggers (push, pull_request), jobs and steps, the matrix strategy, caching (actions/setup-node and setup-python cache options), service containers for databases, and secrets. Practice: a workflow with separate lint, test and build jobs where the build only runs if tests pass."
+    },
+    {
+      "id": "terraform-1",
+      "skill": "terraform",
+      "title": "Terraform: infrastructure as code",
+      "text": "Terraform describes cloud resources in files, shows a plan of changes, and applies them. Learn providers, resources, variables and outputs, state (and why it must be stored remotely and locked for teams), and modules. Practice: create an S3 bucket and a small VM, then destroy them with one command."
+    },
+    {
+      "id": "linux-1",
+      "skill": "linux",
+      "title": "Linux: the commands you use every day",
+      "text": "Learn navigating the filesystem, permissions (chmod, chown), processes (ps, top, kill), signals such as SIGTERM, environment variables, pipes and grep, systemd services, and reading logs. Containers are Linux processes, so this knowledge transfers directly to Docker. Practice: run and debug a service on a Linux VM."
+    },
+    {
+      "id": "kafka-1",
+      "skill": "kafka",
+      "title": "Kafka: event streams",
+      "text": "Kafka stores ordered, append-only logs called topics, split into partitions. Producers write events; consumer groups read them, each partition going to one consumer in the group. Learn offsets, at-least-once delivery and idempotent consumers, and when a simple job queue is enough instead. Practice: a producer and a consumer that processes order events."
+    },
+    {
+      "id": "redis-1",
+      "skill": "redis",
+      "title": "Redis: in-memory data structures",
+      "text": "Redis is an in-memory store used for caching, sessions, rate limiting and simple queues. Learn its data types (strings, hashes, lists, sets, sorted sets), expiry (TTL), cache-aside caching and cache invalidation, and persistence options. Practice: add a cache with a TTL in front of a slow database query and measure the difference."
+    },
+    {
+      "id": "mongodb-1",
+      "skill": "mongodb",
+      "title": "MongoDB: document databases",
+      "text": "MongoDB stores JSON-like documents in collections. Learn modelling with embedding versus references, indexes, the aggregation pipeline, and when a relational database is the better fit (many relationships, strong constraints). Practice: model a blog with embedded comments and query it with aggregations."
+    },
+    {
+      "id": "machine-learning-1",
+      "skill": "machine learning",
+      "title": "Machine learning: the workflow",
+      "text": "Learn the workflow before the models: define the target, split data into train, validation and test sets (the test set is used once), build a baseline, choose a metric that matches the problem (precision, recall, F1, macro F1 for imbalanced classes), and avoid leakage. Start with scikit-learn: logistic regression, decision trees and pipelines with cross-validation. Practice: a text classifier with a TF-IDF baseline."
+    },
+    {
+      "id": "scikit-learn-1",
+      "skill": "scikit-learn",
+      "title": "scikit-learn: pipelines and evaluation",
+      "text": "Learn the fit/predict interface, Pipeline (preprocessing and model together, so cross-validation does not leak), train_test_split with stratify, GridSearchCV for hyperparameters, and classification_report plus confusion_matrix for evaluation. Practice: compare two models on the same split and explain which one you would ship."
+    },
+    {
+      "id": "pandas-1",
+      "skill": "pandas",
+      "title": "pandas: working with tabular data",
+      "text": "Learn DataFrame basics: selecting columns and rows, filtering, groupby with aggregation, merge (joins), handling missing values, and dates. Prefer vectorised operations over Python loops. Practice: clean a messy CSV and answer five questions about it."
+    },
+    {
+      "id": "deep-learning-1",
+      "skill": "deep learning",
+      "title": "Deep learning: what to learn first",
+      "text": "Understand neurons and layers, activation functions, loss functions, gradient descent and backpropagation at a high level, overfitting and how dropout and early stopping help, and the train/validation curves. Use Keras or PyTorch to build a small text or image classifier and compare it with a simple baseline."
+    },
+    {
+      "id": "llm-1",
+      "skill": "llm",
+      "title": "LLMs in applications",
+      "text": "Learn prompting with clear instructions and examples, structured output (JSON with a schema) and validating it, temperature, token limits and cost, timeouts and retries, and prompt injection. Keep deterministic decisions in code and use the model for language tasks. Practice: an extraction endpoint that validates the model's JSON and retries on errors."
+    },
+    {
+      "id": "rag-1",
+      "skill": "rag",
+      "title": "RAG: retrieval-augmented generation",
+      "text": "RAG retrieves relevant passages (keyword search, vector search, or both) and asks the model to answer only from them, citing sources. Learn chunking, embeddings, hybrid retrieval, and evaluating retrieval separately from generation. Validate that citations point to real passages. Practice: a question-answering endpoint over your own notes."
+    },
+    {
+      "id": "nlp-1",
+      "skill": "nlp",
+      "title": "NLP: text processing basics",
+      "text": "Learn tokenisation, TF-IDF, word and sentence embeddings, and text classification. Know when a classic TF-IDF plus logistic regression baseline is enough and when transformer models help. Practice: classify short texts and compare TF-IDF with an embedding-based model."
+    },
+    {
+      "id": "java-1",
+      "skill": "java",
+      "title": "Java: the language and the JVM",
+      "text": "Learn classes and interfaces, collections (List, Map, Set), exceptions, generics, streams and lambdas, and the build tools Maven or Gradle. Understand the JVM's garbage collection at a high level. Practice: a small REST API with Spring Boot and tests."
+    },
+    {
+      "id": "spring-boot-1",
+      "skill": "spring boot",
+      "title": "Spring Boot: Java web services",
+      "text": "Learn dependency injection with Spring beans, controllers for REST endpoints, Spring Data JPA for database access, configuration with application properties, validation, and testing with @SpringBootTest. Practice: a CRUD API backed by PostgreSQL."
+    },
+    {
+      "id": "go-1",
+      "skill": "go",
+      "title": "Go: simple, fast services",
+      "text": "Learn Go's types and structs, interfaces (implemented implicitly), error values instead of exceptions, goroutines and channels for concurrency, and the standard library's net/http. Practice: a small HTTP service with a worker pool."
+    },
+    {
+      "id": "next.js-1",
+      "skill": "next.js",
+      "title": "Next.js: React with routing and rendering",
+      "text": "Learn the App Router: layouts, pages, server versus client components, data fetching, and route handlers. Understand which code runs on the server and which in the browser, and why NEXT_PUBLIC_ environment variables are built into the client bundle. Practice: a small app with authentication and a protected page."
+    },
+    {
+      "id": "system-design-1",
+      "skill": "system design",
+      "title": "System design: how to approach the interview",
+      "text": "Clarify requirements and scale first, sketch the main components, then go deep on the data model and the hardest part. Discuss caching, queues for slow work, database indexes and replicas, consistency trade-offs, and failure handling (timeouts, retries, graceful degradation). Practice: design your own project for 100 times the users and write down where it breaks first."
+    }
+  ]
+}

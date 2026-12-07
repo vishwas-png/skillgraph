@@ -5,9 +5,11 @@ import type { AppDeps } from "../deps.js";
 import { parse } from "../middleware/validate.js";
 import { createMatch, getMatch, listMatches } from "../services/matchService.js";
 import { pageQuery } from "../services/pagination.js";
+import { adviceForMatch } from "../services/searchService.js";
 import { idParam } from "./params.js";
 
 const matchBody = z.object({ resumeId: z.uuid(), jobId: z.uuid() });
+const adviceBody = z.object({ question: z.string().trim().min(3).max(500) });
 
 export function matchesRouter(deps: AppDeps): Router {
   const router = Router();
@@ -25,6 +27,13 @@ export function matchesRouter(deps: AppDeps): Router {
   router.get("/:id", async (req, res) => {
     const { id } = parse(idParam, req.params, "path");
     res.json(await getMatch(deps.db, req.userId!, id));
+  });
+
+  // Stage 6: gap-advice chat (RAG). Stateless: each question is answered on its own.
+  router.post("/:id/advice", async (req, res) => {
+    const { id } = parse(idParam, req.params, "path");
+    const { question } = parse(adviceBody, req.body, "request body");
+    res.json(await adviceForMatch(deps, req.userId!, id, question, req.id));
   });
 
   return router;

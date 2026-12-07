@@ -71,3 +71,15 @@ export interface TopJobs {
   items: { jobId: string; title: string; score: number }[];
   graphAvailable: boolean;
 }
+
+/** GET /jobs/:id/similar (Stage 6). mode "postgres" = Elasticsearch was off/down. */
+export interface SimilarJobs {
+  items: { jobId: string; title: string; company: string | null }[];
+  mode: "hybrid" | "postgres";
+}
+/** POST /matches/:id/advice (Stage 6). Citations are notes the answer used. */
+export interface Advice {
+  answer: string;
+  citations: { id: string; skill: string; title: string }[];
+  retrieval: "hybrid" | "skills";
+}

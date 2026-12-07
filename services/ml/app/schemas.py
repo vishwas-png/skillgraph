@@ -2,7 +2,7 @@
 The LLM output model is the contract: anything that doesn't fit it is rejected and retried.
 """
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -67,3 +67,39 @@ class ExplainRequest(BaseModel):
 
 class ExplainResponse(BaseModel):
     explanation: str
+
+
+# --- Stage 6: embeddings + RAG advice -------------------------------------------------------
+class EmbedRequest(BaseModel):
+    texts: list[Annotated[str, Field(min_length=1, max_length=8000)]] = Field(
+        min_length=1, max_length=64
+    )
+    kind: Literal["query", "passage"]
+
+
+class EmbedResponse(BaseModel):
+    model: str
+    dim: int
+    vectors: list[list[float]]
+
+
+class AdvicePassage(BaseModel):
+    # Ids come from our knowledge base, never free text: a strict pattern keeps prompts clean.
+    id: str = Field(pattern=r"^[a-z0-9.+#-]{1,80}$")
+    skill: str = Field(max_length=100)
+    title: str = Field(max_length=200)
+    text: str = Field(max_length=4000)
+
+
+class AdviceRequest(BaseModel):
+    question: str = Field(min_length=3, max_length=500)
+    gaps: list[Annotated[str, Field(max_length=100)]] = Field(max_length=50)
+    passages: list[AdvicePassage] = Field(max_length=10)
+
+
+class AdviceOutput(BaseModel):
+    """What the LLM must return (validated; extra keys rejected)."""
+
+    model_config = ConfigDict(extra="forbid")
+    answer: str = Field(min_length=1, max_length=4000)
+    citations: list[str] = Field(max_length=10)

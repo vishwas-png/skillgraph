@@ -115,6 +115,10 @@ class FakeLLMClient:
         if self._scripted:
             return self._scripted.pop(0)
         user = next(m["content"] for m in messages if m["role"] == "user")
+        if schema_name == "advice":
+            from app.advice import fake_advice  # local import: advice.py imports the LLM types
+
+            return fake_advice(user)
         match = _DOC.search(user)
         text = match.group(1) if match else user
         is_job = "kind: job" in user

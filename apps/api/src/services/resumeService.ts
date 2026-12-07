@@ -3,7 +3,7 @@
 import { withTransaction, type Db } from "../db/pool.js";
 import { notFound } from "../errors.js";
 import type { Page } from "./pagination.js";
-import { enqueueGraphSync, upsertSkillIds } from "./skills.js";
+import { enqueueSync, upsertSkillIds } from "./skills.js";
 
 import type { SkillLevel } from "./mlClient.js";
 export type { SkillLevel };
@@ -73,7 +73,7 @@ export async function createResume(db: Db, userId: string, input: NewResume) {
         ],
       );
     }
-    await enqueueGraphSync(tx, "resume", resume.id);
+    await enqueueSync(tx, "resume", resume.id);
     return resume;
   });
   return {
@@ -134,6 +134,6 @@ export async function deleteResume(db: Db, userId: string, resumeId: string): Pr
     ]);
     if (rowCount === 0) throw notFound("Resume");
     // The worker will find the resume gone and DETACH DELETE its Candidate node.
-    await enqueueGraphSync(tx, "resume", resumeId);
+    await enqueueSync(tx, "resume", resumeId);
   });
 }

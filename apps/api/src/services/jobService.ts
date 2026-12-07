@@ -2,7 +2,7 @@
 import { withTransaction, type Db } from "../db/pool.js";
 import { notFound } from "../errors.js";
 import type { Page } from "./pagination.js";
-import { enqueueGraphSync, upsertSkillIds } from "./skills.js";
+import { enqueueSync, upsertSkillIds } from "./skills.js";
 
 export interface JobSkill {
   name: string;
@@ -55,7 +55,7 @@ export async function createJob(db: Db, userId: string, input: NewJob) {
         [job.id, input.skills.map((s) => ids.get(s.name)), input.skills.map((s) => s.required)],
       );
     }
-    await enqueueGraphSync(tx, "job", job.id);
+    await enqueueSync(tx, "job", job.id);
     return job;
   });
   return {
@@ -129,6 +129,6 @@ export async function deleteJob(db: Db, userId: string, jobId: string): Promise<
       userId,
     ]);
     if (rowCount === 0) throw notFound("Job");
-    await enqueueGraphSync(tx, "job", jobId);
+    await enqueueSync(tx, "job", jobId);
   });
 }

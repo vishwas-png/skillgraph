@@ -18,17 +18,26 @@ export async function upsertSkillIds(tx: Tx, names: string[]): Promise<Map<strin
 }
 
 /**
- * Records "Neo4j must catch up with this resume/job" in the SAME transaction as the change.
+ * Records "Neo4j (and, for jobs, Elasticsearch) must catch up with this resume/job" in the SAME
+ * transaction as the change.
  * If the transaction rolls back, the outbox row disappears with it, so the graph never hears
  * about a resume that was never saved (see docs/decisions/003-transactional-outbox.md).
  */
-export async function enqueueGraphSync(
+export async function enqueueSync(
   tx: Tx,
   entity: "resume" | "job",
   entityId: string,
 ): Promise<void> {
-  await tx.query("INSERT INTO graph_outbox (entity, entity_id) VALUES ($1, $2)", [
+  // Neo4j needs both resumes and jobs; Elasticsearch only indexes jobs (Stage 6).
+  // One row per target, so each store syncs (and fails) independently.
+  await tx.query("INSERT INTO graph_outbox (entity, entity_id, target) VALUES ($1, $2, 'graph')", [
     entity,
     entityId,
   ]);
+  if (entity === "job") {
+    await tx.query(
+      "INSERT INTO graph_outbox (entity, entity_id, target) VALUES ($1, $2, 'search')",
+      [entity, entityId],
+    );
+  }
 }

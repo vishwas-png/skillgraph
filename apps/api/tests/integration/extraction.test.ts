@@ -17,7 +17,7 @@ import {
 
 const db = testPool();
 const ml = new FakeMl();
-const app = createApp({ config: testConfig(), db, ml, graph: new FakeGraph() });
+const app = createApp({ config: testConfig(), db, ml, graph: new FakeGraph(), search: null });
 
 beforeEach(async () => {
   await resetDb(db);

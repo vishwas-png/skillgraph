@@ -37,6 +37,16 @@ describe("createApiClient", () => {
     expect(JSON.parse(init?.body as string)).toEqual({ resumeId: "r1", jobId: "j1" });
   });
 
+  it("Stage 6: asks advice for a match and requests similar jobs with a limit", async () => {
+    const f = fakeFetch(200, { answer: "a", citations: [], retrieval: "skills" });
+    await client(f).askAdvice("m1", "What first?");
+    await client(f).similarJobs("j1");
+    expect(f.mock.calls[0]![0]).toBe("http://api/matches/m1/advice");
+    expect(JSON.parse(f.mock.calls[0]![1]?.body as string)).toEqual({ question: "What first?" });
+    expect(f.mock.calls[1]![0]).toBe("http://api/jobs/j1/similar?limit=5");
+    expect(f.mock.calls[1]![1]?.method).toBe("GET");
+  });
+
   it("sends uploads as FormData and lets the browser set the multipart Content-Type", async () => {
     const f = fakeFetch(201, { id: "r1", skills: [] });
     await client(f).createResumeFromFile(

@@ -8,7 +8,7 @@ import { bearer, resetDb, signUp, testConfig, testPool } from "../helpers.js";
 
 const config = testConfig();
 const db = testPool();
-const app = createApp({ config, db, ml: new FakeMl(), graph: new FakeGraph() });
+const app = createApp({ config, db, ml: new FakeMl(), graph: new FakeGraph(), search: null });
 
 beforeEach(() => resetDb(db));
 afterAll(() => db.end());

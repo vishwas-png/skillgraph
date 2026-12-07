@@ -1,9 +1,11 @@
 "use client";
 // /matches/[id] — one match result: score, explanation, what's missing, related skills you have,
-// and the full breakdown (biggest gaps first, as the API sorts it).
+// the full breakdown (biggest gaps first, as the API sorts it), similar jobs and the advice chat.
 import Link from "next/link";
 import { useParams } from "next/navigation";
+import { AdviceChat } from "@/components/AdviceChat";
 import { ScoreBadge } from "@/components/ScoreBadge";
+import { SimilarJobs } from "@/components/SimilarJobs";
 import { Empty, ErrorBox, Loading } from "@/components/States";
 import { RequireAuth } from "@/lib/auth";
 import { formatDate, matchLabel, percent } from "@/lib/format";
@@ -127,6 +129,9 @@ function MatchResult() {
           </tbody>
         </table>
       </section>
+      <AdviceChat matchId={m.id} hasGaps={m.breakdown.some((b) => b.match !== "exact")} />
+      <SimilarJobs jobId={m.jobId} />
+
       <Link href="/dashboard" className="text-indigo-700 underline">
         ← Back to dashboard
       </Link>

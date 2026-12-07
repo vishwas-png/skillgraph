@@ -3,7 +3,14 @@
 import { AppError } from "../src/errors.js";
 import type { GraphClient, GraphSkill } from "../src/graph/graph.js";
 import type { RelatedHit } from "../src/scoring/computeMatchScore.js";
-import type { BreakdownItem, MlClient, MlSkill } from "../src/services/mlClient.js";
+import type { JobDoc, KnowledgeDoc, RankedLists, SearchClient } from "../src/search/search.js";
+import type {
+  AdviceAnswer,
+  AdviceInput,
+  BreakdownItem,
+  MlClient,
+  MlSkill,
+} from "../src/services/mlClient.js";
 
 const VOCAB: Record<string, string> = {
   python: "python",
@@ -62,6 +69,117 @@ export class FakeMl implements MlClient {
     this.record("explain", requestId, { score, breakdown });
     if (this.explainFails) throw new AppError(504, "ML_TIMEOUT", "timed out");
     return `Fake explanation for a score of ${Math.round(score * 100)}%.`;
+  }
+
+  embedFails = false;
+  async embed(texts: string[], kind: "query" | "passage", requestId: string): Promise<number[][]> {
+    this.record("embed", requestId, { texts, kind });
+    if (this.embedFails) throw new AppError(503, "ML_UNAVAILABLE", "down");
+    return texts.map(fakeVector);
+  }
+
+  adviceAnswer: AdviceAnswer | null = null; // null = cite every passage given
+  async advise(input: AdviceInput, requestId: string): Promise<AdviceAnswer> {
+    this.record("advise", requestId, input);
+    return (
+      this.adviceAnswer ?? {
+        answer: `Fake advice using ${input.passages.length} notes.`,
+        citations: input.passages.map((p) => p.id),
+      }
+    );
+  }
+}
+
+/** Bag-of-words vector over 16 buckets (word length mod 16), L2-normalised. Crude, but texts
+ *  that share words get closer vectors, which is all the search tests need. */
+export function fakeVector(text: string): number[] {
+  const v = new Array<number>(16).fill(0);
+  for (const w of text.toLowerCase().match(/[a-z0-9]+/g) ?? []) {
+    let h = 0;
+    for (const c of w) h = (h * 31 + c.charCodeAt(0)) % 16;
+    v[h]! += 1;
+  }
+  const norm = Math.hypot(...v) || 1;
+  return v.map((x) => x / norm);
+}
+
+const words = (t: string) => new Set(t.toLowerCase().match(/[a-z0-9]+/g) ?? []);
+const overlap = (a: Set<string>, b: Set<string>) => [...a].filter((w) => b.has(w)).length;
+const dot = (a: number[], b: number[]) => a.reduce((s, x, i) => s + x * (b[i] ?? 0), 0);
+
+/** FakeSearch: an in-memory SearchClient. Keyword list = word overlap, vector list = dot
+ *  product, both filtered by user like the real queries. `down = true` makes every call throw. */
+export class FakeSearch implements SearchClient {
+  down = false;
+  jobs = new Map<string, JobDoc>();
+  notes = new Map<string, KnowledgeDoc>();
+
+  private check() {
+    if (this.down) throw new Error("search down (fake)");
+  }
+  async ensureIndices() {
+    this.check();
+  }
+  async indexJob(doc: JobDoc) {
+    this.check();
+    this.jobs.set(doc.jobId, doc);
+  }
+  async deleteJob(jobId: string) {
+    this.check();
+    this.jobs.delete(jobId);
+  }
+  async indexKnowledge(docs: KnowledgeDoc[]) {
+    this.check();
+    for (const d of docs) this.notes.set(d.id, d);
+  }
+  private rank<T>(
+    items: [string, T][],
+    kw: (t: T) => number,
+    vec: (t: T) => number | null,
+    size: number,
+  ): RankedLists {
+    const keyword = items
+      .map(([id, t]) => ({ id, s: kw(t) }))
+      .filter((x) => x.s > 0)
+      .sort((a, b) => b.s - a.s || a.id.localeCompare(b.id))
+      .slice(0, size)
+      .map((x) => x.id);
+    const vector = items
+      .flatMap(([id, t]) => {
+        const s = vec(t);
+        return s === null ? [] : [{ id, s }];
+      })
+      .sort((a, b) => b.s - a.s || a.id.localeCompare(b.id))
+      .slice(0, size)
+      .map((x) => x.id);
+    return { keyword, vector };
+  }
+  async similarJobs(q: {
+    userId: string;
+    text: string;
+    vector: number[] | null;
+    excludeId: string;
+    size: number;
+  }) {
+    this.check();
+    const qw = words(q.text);
+    const mine = [...this.jobs].filter(([id, d]) => d.userId === q.userId && id !== q.excludeId);
+    return this.rank(
+      mine,
+      (d) => overlap(qw, words(`${d.title} ${d.skills.join(" ")} ${d.description}`)),
+      (d) => (q.vector && d.vector ? dot(q.vector, d.vector) : null),
+      q.size,
+    );
+  }
+  async knowledge(q: { text: string; vector: number[] | null; skills: string[]; size: number }) {
+    this.check();
+    const qw = words(q.text);
+    return this.rank(
+      [...this.notes],
+      (d) => overlap(qw, words(`${d.title} ${d.text}`)) + (q.skills.includes(d.skill) ? 3 : 0),
+      (d) => (q.vector && d.vector ? dot(q.vector, d.vector) : null),
+      q.size,
+    );
   }
 }
 

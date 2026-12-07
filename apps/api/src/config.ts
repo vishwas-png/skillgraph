@@ -19,6 +19,10 @@ const schema = z.object({
   NEO4J_PASSWORD: z.string().default("skillgraph_dev"),
   // 0 turns the outbox worker off (tests drive it by hand).
   OUTBOX_POLL_MS: z.coerce.number().int().min(0).default(2_000),
+  // Stage 6. Empty = search features off (similar jobs fall back to Postgres; advice retrieves
+  // notes by skill name). Elasticsearch is optional because it costs ~1 GB of RAM.
+  ES_URL: z.string().default(""),
+  ES_TIMEOUT_MS: z.coerce.number().int().positive().default(3_000),
 });
 
 export type Config = z.infer<typeof schema>;

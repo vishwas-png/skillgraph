@@ -120,6 +120,16 @@ Body: `{ "resumeId": uuid, "jobId": uuid }`
 Your jobs ranked for this resume (Neo4j shared-skill count as a fast pre-filter, then `computeMatchScore` on the top candidates).
 - **200** `{ "items": [ { "jobId", "title", "score" } ] }` · **404**
 
+### `GET /jobs/:id/similar?limit=5` *(Stage 6)*
+Your other jobs most like this one. Hybrid search (BM25 + kNN, fused with RRF) when Elasticsearch is on; otherwise ranked by shared skills in Postgres. Results are always re-checked against Postgres (yours, still existing).
+- **200** `{ "items": [ { "jobId", "title", "company" } ], "mode": "hybrid" | "postgres" }`
+- **400** bad id or `limit` outside 1–20 · **404** not your job
+
+### `POST /matches/:id/advice` *(Stage 6)*
+Gap-advice chat (RAG) for one saved match. Body: `{ "question": string (3–500 chars) }`. Stateless: each question is answered on its own.
+- **200** `{ "answer": string, "citations": [ { "id", "skill", "title" } ], "retrieval": "hybrid" | "skills" }`
+- **400** validation · **404** not your match · **502/503/504** the LLM failed (same codes as extraction)
+
 ---
 
 ## Internal API (FastAPI ML service)
@@ -128,10 +138,12 @@ Called only by Express, with a timeout and an `X-Request-Id` header. It doesn't 
 
 | Method & path | Stage | Body → Response |
 |---|---|---|
-| `GET /health` | 2 | → `{ "status": "ok", "llmProvider": "fake"\|"groq" }` |
+| `GET /health` | 2 | → `{ "status": "ok", "llmProvider": "fake"\|"groq", "embedder": "fake"\|"bge-small-en-v1.5" }` |
 | `POST /extract` | 2 | `{ "text": str, "kind": "resume"\|"job" }` → `{ "skills": [ { "name", "level", "years", "required" } ] }` (names already normalised) |
 | `POST /extract/pdf` | 2 | multipart `file` (≤ 2 MB) → `{ "text": str, "pages": int }` |
 | `POST /explain` | 2 | `{ "score", "breakdown": [...] }` → `{ "explanation": str }` |
+| `POST /embed` | 6 | `{ "texts": [str] (1–64), "kind": "query"\|"passage" }` → `{ "model", "dim": 384, "vectors": [[float]] }` |
+| `POST /advise` | 6 | `{ "question", "gaps": [str], "passages": [ { "id", "skill", "title", "text" } ] (≤ 10) }` → `{ "answer", "citations": [id] }` (citations ⊆ passage ids) |
 | `POST /classify` | 7 | `{ "text": str }` → `{ "category": str, "confidence": float, "model": str }` |
 
 ML error codes (passed through as the API's 502/503/504):

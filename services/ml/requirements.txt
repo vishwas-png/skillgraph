@@ -5,3 +5,5 @@ pydantic>=2.8,<3
 pypdf>=5,<7
 httpx>=0.27,<1
 python-multipart>=0.0.9
+# Stage 6: local CPU embeddings (ONNX Runtime; no PyTorch, no API key).
+fastembed>=0.4,<1

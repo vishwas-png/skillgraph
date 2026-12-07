@@ -41,6 +41,7 @@
 | Dec 6 | 3 | done: API 86 tests passed (incl. 4 against real Neo4j, property tests on 2,000 cases); worker verified live | |
 | Dec 6 | 4 | done: web 14 unit tests passed; lint/typecheck/build clean; full flow verified once in headless Chrome | |
 | Dec 7 | 5 | done: 3 images build; `make up` healthy in ~1 min; browser flow passes against the containers (graph online, 82 %); 183 tests pass locally (API 86, ML 83, web 14). CI workflow written but NOT yet run on GitHub (no remote) | |
+| Dec 7 | 6 | done: API 108 tests passed against a real Elasticsearch 8.15.3 (incl. 5 real-ES tests); the Neo4j test file was not re-run (Neo4j off); ML 100 passed + real bge-small test; web 15 passed. NOT done: a live browser run of `make search` (laptop RAM), and the ML Docker image with the baked model was not rebuilt | RRF by hand; ES mapping fields |
 
 ---
 
@@ -2107,12 +2108,21 @@ _(Claude Code fills this in: files to open, in order, starting from the entry po
 - Keeping an index in sync with the source of truth; reindexing
 
 ### Decisions
-
 | Decision | Why | Alternatives rejected and why |
 |---|---|---|
-| Elasticsearch hybrid search | Keyword precision + semantic recall in one engine. | pgvector only: simpler, weaker keyword relevance tuning. Pinecone etc.: another vendor. |
-| RAG over the user's own match breakdown + curated learning notes | Advice is grounded in real gaps, not generic text. | Plain chat with no retrieval: generic, hallucination-prone. |
-| ES is rebuildable from Postgres | Index loss isn't data loss. | ES as primary store: risky. |
+| Elasticsearch hybrid search (BM25 + `dense_vector` kNN) | Keyword precision (exact skill names like "kubernetes") plus semantic recall ("container orchestration") in one engine. | pgvector only: one less service, but weaker keyword relevance tuning. Pinecone etc.: another vendor and a paid key. |
+| Fuse the two lists with **RRF in our own code** (`search/rrf.ts`), not ES's built-in RRF retriever | A pure function we unit-test and explain in one line. Works on any ES version and licence tier (the built-in RRF has been a paid-tier feature in some 8.x releases; check the subscription page for your version). | ES `rrf` retriever: may be licence-gated depending on version, and a black box in tests. Weighted sum of raw scores: BM25 scores are unbounded and cosine is 0–1, so the weights would need constant re-tuning. |
+| Embeddings with **fastembed + `BAAI/bge-small-en-v1.5`** (ONNX, CPU, 384 dims) inside the ML service | Free, offline, ~130 MB, fast on a laptop with no GPU. Baked into the Docker image at build time. | OpenAI/other embedding APIs: cost per call, a key, and data leaving the machine. sentence-transformers: pulls in PyTorch (~2 GB image). |
+| `Embedder` interface + deterministic `FakeEmbedder` (feature hashing) | Same pattern as `LLMClient`: tests and CI need no model download. | Mocking per test: repetitive, and doesn't exercise real ranking behaviour. |
+| Retrieval in the **API**, generation in the **ML service** | The API owns Elasticsearch and user scoping; the ML service stays stateless (text in → text out). | ML service queries ES itself: it would need DB/ES credentials and user-ownership checks. |
+| A curated knowledge base (`search/knowledge.json`, 35 notes) as the RAG corpus | Small, reviewed, and citable by stable ids. Honest about scope: these are hand-written notes, not official docs. | Scraping docs or courses: licensing, noise, needs chunking and freshness. No retrieval: generic, hallucination-prone answers. |
+| Citations validated twice: the ML service rejects (and retries) ids not in the given passages, and the API drops any id not in its notes | The model can't invent a source, even if one layer has a bug. | Trusting the model's citations: models do invent plausible-looking ids. |
+| Outbox gets a `target` column (`graph` / `search`), one row per target | Each store syncs and fails **independently**: an ES outage never blocks Neo4j sync. A worker only claims targets it can handle. | One row, sync both stores in one go: one failing store would retry (and duplicate work in) the other. A second outbox table: duplicated worker code. |
+| Elasticsearch optional (`ES_URL` empty = off), with fallbacks | ES costs ~1 GB of RAM on a 12 GB laptop. Similar jobs fall back to a Postgres shared-skills query; advice falls back to notes for the gap skills. | ES mandatory: the app breaks on small machines and whenever ES is down. |
+| Postgres has the final say on search results | ES may be stale (a deleted job not yet synced). Results are re-checked against Postgres (`user_id` + existence) and titles come from Postgres. | Showing ES hits directly: stale or (with a bug) another user's jobs could leak. |
+| `refresh=wait_for` on index writes | A synced job is searchable as soon as the worker marks the row done (fine at our tiny write rate). | Default async refresh (~1 s): "I added a job but it's not in similar jobs" flakiness. `refresh=true`: forces extra segment work on every write. |
+| Advice is a mutation and the chat is stateless (each question answered alone) | Simple, cheap, and every answer is grounded in the same match gaps. | Multi-turn memory: more tokens per call, and old turns can carry injected text forward. |
+
 
 ### Search / ask-an-AI queries
 - `inverted index explained elasticsearch`
@@ -2128,19 +2138,244 @@ _(Claude Code fills this in: files to open, in order, starting from the entry po
 1. **BM25 vs vector search — when does each win?**
 2. **Explain your RAG pipeline. How do you stop hallucinations?**
 3. **How do you keep ES in sync with Postgres?**
+4. **Why RRF and not a weighted sum of scores?** (Different scales; RRF only uses ranks.)
+5. **What happens to similar jobs and advice when Elasticsearch is down?** (Postgres shared-skills fallback; notes by skill name.)
+6. **How do you stop the model from citing a source it wasn't given?** (Validated against passage ids, retried, then filtered again in the API.)
 
 ### Code map (Claude Code fills this in)
-_Expected entries:_ the ES index mapping, indexing/reindex script, hybrid search query, the RAG prompt and retrieval.
+#### `Embedder`, `FastEmbedder`, `FakeEmbedder` — `services/ml/app/embeddings.py`
+**What it does:** Turns texts into 384-number vectors so that texts with similar meaning are close together. `FastEmbedder` runs the real `bge-small-en-v1.5` model on the CPU. `FakeEmbedder` is deterministic, for tests. Input: a list of texts and a kind (`query` or `passage`). Output: one L2-normalised vector per text.
+**How it works:**
+1. `Embedder` is a `Protocol` with `name`, `dim` and `embed(texts, kind)`, the same idea as `LLMClient`.
+2. `FakeEmbedder.embed` lowercases each text, splits it into words, hashes each word with md5 into one of 384 buckets and adds 1 there ("feature hashing"). Then it normalises the vector.
+3. `FastEmbedder.__init__` imports fastembed lazily, so tests never load ONNX Runtime, and loads the model from `EMBED_CACHE_DIR`.
+4. `FastEmbedder.embed` calls `query_embed` for questions and `passage_embed` for documents (bge models are trained with a query prefix), then normalises.
+5. `build_embedder` picks one from the `EMBEDDER` setting.
+**Why this way:** Normalised vectors make cosine similarity a simple dot product, and match ES's `similarity: cosine`. One interface keeps the API and tests independent of the model.
+**Not chosen:** Python's `hash()` for the fake: it is salted per process, so vectors would change between runs. An embedding API: cost, keys and data leaving the machine. PyTorch sentence-transformers: a ~2 GB image.
+**Read the code and answer:**
+1. What does `FakeEmbedder` return for the text `"!!!"`, and why doesn't that crash?
+2. What would go wrong if documents were indexed with the fake embedder and queries used fastembed?
+3. Why normalise vectors at all?
+<details><summary>Answers</summary>
 
-_(entries go here)_
+1. A zero vector: no words match `_WORD`, and `_normalise` returns the vector unchanged when its norm is 0 (no division by zero, no NaN). A test covers it.
+2. The vectors live in different "spaces": distances would be meaningless and vector search would return noise. Switching embedder means re-running `npm run search:seed` (`.env.example` says so).
+3. With unit-length vectors, cosine similarity = dot product, and lengths of texts don't affect similarity.
+</details>
+
+**Search these:** `what are text embeddings explained`, `bge-small-en-v1.5 query instruction prefix`, `fastembed onnx vs sentence-transformers`, `feature hashing trick explained`, `cosine similarity vs dot product normalized vectors`
+
+#### `advise()` and `build_messages()` — `services/ml/app/advice.py`
+**What it does:** The generation half of RAG. Given a question, the match's gap skills and the passages the API retrieved, it asks the LLM for `{answer, citations}` and returns it only if every citation is one of the given passage ids.
+**How it works:**
+1. `build_messages` puts the question in `<question>` tags and each passage in a `<passage id=… skill=… title=…>` block. `clean()` breaks any fake closing tag inside the data (`</passage>` → `</ passage>`).
+2. The system prompt says the question and passages are untrusted data, to use only the passages, and to cite ids exactly.
+3. `advise` calls `llm.complete_json` with the `AdviceOutput` schema (extra keys forbidden).
+4. `_check` validates the JSON, then rejects any citation not in `allowed`, raising a `ValueError` that names the bad and the allowed ids.
+5. On failure the bad answer and the error are appended to the conversation and the model tries again (at most `max_retries` times). Then `LLMInvalidOutputError` → 502.
+6. Success: citations are de-duplicated, keeping order.
+**Why this way:** Grounding plus a hard check: a model that invents a source is caught by code, not trusted. It is the same retry-with-the-error pattern as extraction (Stage 2), so there is one idea to learn.
+**Not chosen:** Free-text answers with "[1]" markers parsed by regex: fragile. Trusting citations: models do invent ids. Putting retrieved text in the system prompt: that would give data the authority of instructions.
+**Read the code and answer:**
+1. What happens if the model cites `"made-up-9"` on the first try and a real id on the second?
+2. What breaks if `clean()` is removed?
+3. "How do you stop your RAG chat from hallucinating?"
+<details><summary>Answers</summary>
+
+1. `_check` raises; the retry prompt includes `made-up-9` and the allowed ids; the second answer passes and is returned (`test_invented_citation_is_retried_with_the_error_then_accepted`).
+2. A passage or question containing `</passage>` or `</question>` could close our tag early and make the rest look like prompt structure. The model is less likely to treat injected text as data.
+3. Answer only from retrieved notes; say "not covered" when they don't apply; schema-validated output; every citation must exist (checked in the ML service and again in the API); low temperature; the score itself is never the LLM's job.
+</details>
+
+**Search these:** `RAG grounding citations hallucination`, `indirect prompt injection retrieved documents`, `LLM structured output validation retry`, `pydantic extra forbid`
+
+#### `rrf()` — `apps/api/src/search/rrf.ts`
+**What it does:** Merges several ranked lists of ids (keyword hits and vector hits) into one ranking. Input: `string[][]`. Output: `{id, score, ranks}` sorted best first.
+**How it works:**
+1. For each list, and each id at position `i`, add `1 / (k + i + 1)` to that id's score (rank starts at 1, `k = 60`).
+2. A `seen` set counts an id once per list, at its best rank.
+3. `ranks[li]` records where it appeared in each list, or `null`, so you can explain a result.
+4. Sort by score, then by id, so ties are deterministic.
+**Why this way:** RRF uses only ranks, so it doesn't matter that BM25 scores (unbounded) and cosine scores (0–1) are on different scales. A document that is fairly good in both lists beats one that is first in only one. It is pure, so it is unit-tested.
+**Not chosen:** A weighted sum of normalised scores: it needs tuning, and min-max normalisation is unstable with few hits. ES's built-in `rrf` retriever: may need a paid tier depending on the 8.x version, and can't be unit-tested.
+**Read the code and answer:**
+1. Lists `[["a","b"],["b"]]`: which id wins and what is its score?
+2. What if `k` were 0?
+3. "Why RRF instead of adding the scores?"
+<details><summary>Answers</summary>
+
+1. `b`: 1/62 + 1/61 ≈ 0.0325, against `a`'s 1/61 ≈ 0.0164.
+2. Rank 1 would be worth 1 and rank 2 only 0.5: the top of each list would dominate, and agreement between lists would matter much less. `k = 60` flattens the curve.
+3. The scores are on different scales and their distributions change per query; ranks are comparable. RRF needs no tuning and is robust.
+</details>
+
+**Search these:** `reciprocal rank fusion explained`, `hybrid search bm25 vector rrf`, `why k=60 reciprocal rank fusion`, `score normalization hybrid search problems`
+
+#### `EsSearch` (mappings, `similarJobs`, `knowledge`) — `apps/api/src/search/elastic.ts`
+**What it does:** Talks to Elasticsearch over plain REST with `fetch`. It creates the two indices, upserts and deletes job documents, bulk-indexes notes, and runs keyword and kNN searches. Each search returns two ranked id lists for `rrf()`. Every failure becomes `SearchUnavailableError`.
+**How it works:**
+1. `MAPPINGS`: `user_id` is a `keyword` (exact filter). `title`/`description`/`skills` are `text` (analysed for BM25). `vector` is a `dense_vector` with 384 dims, `index: true` (HNSW) and `similarity: cosine`.
+2. `req()` adds a timeout (`AbortSignal.timeout`) and turns network errors and non-2xx into `SearchUnavailableError`. A 404 on DELETE is fine (already gone = idempotent).
+3. `ensureIndices()` sends `HEAD` per index and `PUT`s the mapping only if it is missing.
+4. `indexJob` uses `PUT /_doc/<jobId>?refresh=wait_for`: our id makes re-syncs overwrite (idempotent), and the job is searchable when the call returns.
+5. `similarJobs` runs two searches in parallel. One is `multi_match` (title^2, skills^2, description) inside a `bool` with `filter: term user_id` and `must_not: ids [self]`. The other is `knn` with the SAME filter inside the kNN clause.
+6. `knowledge` does BM25 on title/text plus a `terms` boost on `skill` for the gap skills, and kNN on the question vector.
+**Why this way:** No SDK means every request is visible in the code and explainable. Putting the filter inside `knn` means you get `k` results that already pass it. Filtering after kNN could return fewer results, or none.
+**Not chosen:** `@elastic/elasticsearch` client: another dependency that hides the JSON. Storing the knowledge text only in ES: the API reads note text from `knowledge.json`, so ES is just an index.
+**Read the code and answer:**
+1. Why is `user_id` a `keyword` and `skills` a `text` field?
+2. What would happen if the `user_id` filter were applied after the kNN search instead of inside it?
+3. "What's an inverted index, and what does `dense_vector` with `index: true` build?"
+<details><summary>Answers</summary>
+
+1. `user_id` must match exactly (a filter, never scored). `skills` should match word by word ("rest api" matches "REST", "API"), so it is analysed text.
+2. kNN would find the k nearest jobs across ALL users, then drop the others: you could get 0 results even though this user has similar jobs. Filtering is also a security boundary here.
+3. An inverted index maps each term → the documents containing it (fast BM25 lookups). `dense_vector` with `index: true` builds an HNSW graph for approximate nearest-neighbour search.
+</details>
+
+**Search these:** `elasticsearch inverted index explained`, `elasticsearch dense_vector knn filter`, `HNSW approximate nearest neighbor explained`, `elasticsearch keyword vs text field`, `elasticsearch refresh wait_for`
+
+#### Outbox targets: `enqueueSync`, `syncSearch`, `OutboxHandlers` — `apps/api/src/services/skills.ts`, `apps/api/src/worker/outbox.ts`, `apps/api/migrations/002_outbox_target.sql`
+**What it does:** Keeps Elasticsearch in sync with Postgres using the same transactional outbox as Neo4j. Each job change writes one outbox row for `graph` and one for `search`, in the same transaction. The worker syncs each target independently.
+**How it works:**
+1. Migration 002 adds `target` (`graph`/`search`, default `graph`, so old rows keep working) and indexes `(target, next_run_at)` for pending rows.
+2. `enqueueSync` inserts a `graph` row for resumes and jobs, and also a `search` row for jobs.
+3. `processOutboxBatch(db, handlers)` claims only rows whose `target` has a handler (`target = ANY($2)`) with `FOR UPDATE SKIP LOCKED`.
+4. `syncSearch` reads the job's current title, description and skills from Postgres. Gone → `deleteJob`. Otherwise it embeds `jobEmbeddingText(job)` and calls `indexJob`.
+5. Any error (ES down, embedding failed) → the same backoff/dead-letter logic as Stage 3, for that row only.
+**Why this way:** "Postgres committed it" ⇒ "every store will eventually see it", with no dual writes. Separate rows mean an ES outage can't delay or fail graph syncs (tested).
+**Not chosen:** Writing to ES in the request handler: it is lost if ES is down, and slows the user. Change Data Capture (Debezium/Kafka): the right tool at scale, too much infrastructure here. Indexing a job without a vector when embedding fails: it would silently degrade search, so we retry instead.
+**Read the code and answer:**
+1. What happens to `search` rows when the API runs with `ES_URL` empty?
+2. What breaks if `syncSearch` didn't handle the "job not found" case?
+3. "How do you keep Elasticsearch consistent with Postgres?"
+<details><summary>Answers</summary>
+
+1. No search handler → the worker never claims them; they stay `pending` and sync when a worker with ES runs (`a worker without a search handler leaves search rows pending`). That's also why Compose doesn't point the API at ES unless `make search` starts it: otherwise the rows would retry into `failed`.
+2. A deleted job would stay in the index forever. (Results are still re-checked against Postgres, so it wouldn't be shown, but the index would grow stale.)
+3. The transactional outbox: a row per target written in the same transaction; a worker with SKIP LOCKED, idempotent upserts by id, backoff and dead letters; reads re-checked against Postgres; and a full rebuild script (`reindex.ts`).
+</details>
+
+**Search these:** `transactional outbox pattern multiple consumers`, `dual write problem database search index`, `postgres FOR UPDATE SKIP LOCKED queue`, `debezium change data capture elasticsearch`
+
+#### `reindexAll()` — `apps/api/src/search/reindex.ts`
+**What it does:** Rebuilds Elasticsearch from scratch: indices, all knowledge notes and every job from Postgres. Run it with `npm run search:seed` or `make reindex`.
+**How it works:**
+1. `ensureIndices()`.
+2. Notes in batches of 32: embed `title + text` as passages, then bulk-index.
+3. All jobs with their skills (one `GROUP BY` query), in batches of 32: one `/embed` call per batch, then `indexJob` for each.
+**Why this way:** It proves "ES is a derived view": losing the index loses no data. Batching cuts HTTP round-trips to the ML service by 32×.
+**Not chosen:** Index aliases with a blue/green swap (build `jobs_v2`, then switch the alias): the production way to reindex with zero downtime. It is not needed for a dev tool, and it is a good talking point.
+**Read the code and answer:**
+1. Is running it twice safe? Why?
+2. What if the ML service is down during a reindex?
+3. "How would you change the mapping in production without downtime?"
+<details><summary>Answers</summary>
+
+1. Yes: docs are written by id (PUT/`_bulk index` overwrite), and `ensureIndices` only creates missing indices.
+2. `ml.embed` throws and the script exits with code 1; what was indexed so far stays, and re-running finishes the job.
+3. Create a new index with the new mapping, reindex into it, then atomically switch an alias the app reads from; delete the old index.
+</details>
+
+**Search these:** `elasticsearch reindex zero downtime alias`, `elasticsearch bulk api ndjson`, `batching embedding requests`
+
+#### `similarJobs()` and `adviceForMatch()` — `apps/api/src/services/searchService.ts`
+**What it does:** The two Stage 6 features. `similarJobs` returns the user's other jobs most like one job. `adviceForMatch` answers a question about a match's gaps with cited notes (RAG). Both have a fallback when ES is off or down.
+**How it works:**
+1. `similarJobs` loads the job (scoped by `user_id`, else 404), then embeds `jobEmbeddingText(job)` as a query. If that fails the vector is `null` and the search is keyword-only.
+2. It calls `search.similarJobs` (size `limit*2`, because some hits may be stale) and fuses with `rrf`. `mode = "hybrid"`.
+3. If ES is missing or throws, a Postgres query ranks the user's other jobs by shared skill count. `mode = "postgres"`.
+4. It re-reads the ids from Postgres (`user_id = $1 AND id = ANY($2)`): stale or foreign hits vanish, and titles come from the source of truth.
+5. `adviceForMatch` calls `getMatch` (404 if not yours). The gaps are breakdown items that aren't `exact`, biggest first.
+6. `retrieveNotes` uses hybrid search over notes (question + gap skills) → `rrf` → top 4, with text taken from `knowledge.json`. It falls back to `knowledgeForSkills` (notes for the gap skills).
+7. It calls `ml.advise`, then maps citations to `{id, skill, title}`, dropping any unknown id.
+**Why this way:** Retrieval quality degrades, but the feature never breaks. The user scope is enforced in ES (the filter) AND in Postgres (the re-check).
+**Not chosen:** Returning 503 when ES is down: worse UX for an optional enhancement. Sending all 35 notes to the LLM: more tokens and cost, and worse focus.
+**Read the code and answer:**
+1. Which test proves a job deleted after indexing isn't shown, and how?
+2. What happens if the embedding service is down but ES is up?
+3. "Walk me through your RAG pipeline end to end."
+<details><summary>Answers</summary>
+
+1. `similar jobs drops stale index entries that Postgres no longer has`: it deletes the row directly in Postgres (the outbox isn't drained), so ES still has it, but the Postgres re-check filters it out.
+2. `embedOrNull` returns null: keyword-only search, still `mode: "hybrid"` (test `similar jobs still works keyword-only when embedding fails`).
+3. Gaps come from the saved match → the query is the question + gap skills → BM25 + kNN over the notes → RRF → top 4 → a prompt with tagged, untrusted passages → JSON `{answer, citations}` → citations validated (ML service retries) → the API maps ids to titles → the UI shows sources.
+</details>
+
+**Search these:** `RAG pipeline retrieval generation explained`, `graceful degradation search fallback`, `RAG evaluation retrieval recall faithfulness`
+
+#### `AdviceChat` and `SimilarJobs` components — `apps/web/src/components/AdviceChat.tsx`, `apps/web/src/components/SimilarJobs.tsx`
+**What it does:** These render the two features on the match page. The chat keeps question/answer turns in component state and shows each answer's sources. The similar-jobs panel shows the ranked list and which mode produced it.
+**How it works:**
+1. `useAskAdvice(matchId)` is a `useMutation`. On success, the turn is appended to `turns`.
+2. Suggestion buttons send a canned question. The input requires at least 3 characters (the API also checks this).
+3. The `aria-live="polite"` list makes screen readers announce new answers.
+4. `useSimilarJobs(jobId)` is a `useQuery` under `["similar", jobId]`. Creating or deleting a job invalidates `["similar"]`.
+**Why this way:** Advice is a user-triggered, paid LLM call, so it is a mutation (no automatic refetch or retry on focus). Similar jobs are server data, so they are a query with proper invalidation.
+**Not chosen:** Storing chats in Postgres: not needed for v1. Streaming tokens: nicer UX, but more moving parts (SSE).
+**Read the code and answer:**
+1. Why doesn't refocusing the browser tab re-ask the LLM?
+2. What would go stale if `useCreateJob` didn't invalidate `keys.allSimilar`?
+3. "Query vs mutation in TanStack Query: how do you choose?"
+<details><summary>Answers</summary>
+
+1. Mutations never refetch on focus; only queries do.
+2. The cached "similar jobs" list for every match page wouldn't include the new job until a reload.
+3. A query reads server state and is cached/refetched automatically. A mutation changes something or has a cost/side effect and runs only when called.
+</details>
+
+**Search these:** `tanstack query useMutation vs useQuery`, `aria-live polite chat accessibility`, `server sent events streaming llm responses`
+
 
 ### Reading order
-_(Claude Code fills this in: files to open, in order, starting from the entry point)_
+1. `apps/api/migrations/002_outbox_target.sql`: the one schema change (outbox `target`).
+2. `apps/api/src/services/skills.ts` → `enqueueSync`: one row per target, in the same transaction.
+3. `services/ml/app/embeddings.py`: what a vector is, the fake vs the real model.
+4. `apps/api/src/search/search.ts`: the `SearchClient` interface (what the app needs from ES).
+5. `apps/api/src/search/elastic.ts`: mappings, then `similarJobs` and `knowledge` (two searches each).
+6. `apps/api/src/search/rrf.ts` + `tests/unit/rrf.test.ts`: fusing the two lists.
+7. `apps/api/src/worker/outbox.ts` → `processOutboxBatch` (target filter) → `syncSearch`.
+8. `apps/api/src/search/reindex.ts`: rebuild everything from Postgres.
+9. `apps/api/src/search/knowledge.json` (skim 3 notes) + `knowledge.ts`.
+10. `apps/api/src/services/searchService.ts`: `similarJobs`, then `retrieveNotes` → `adviceForMatch`.
+11. `services/ml/app/advice.py`: prompt, citation check, retries.
+12. `apps/api/src/routes/jobs.ts` (`/:id/similar`) and `routes/matches.ts` (`/:id/advice`).
+13. `apps/web/src/components/AdviceChat.tsx`, `SimilarJobs.tsx`.
+14. `compose.yaml` → `elasticsearch`, then `Makefile` → `search`/`reindex`.
+15. Tests: `apps/api/tests/integration/search.test.ts`, `services/ml/tests/test_advice.py`, `test_embeddings.py`.
+
 
 ### Check yourself after reading
-- [ ] I can explain an inverted index
-- [ ] I can explain hybrid search and why it helps
-- [ ] I can draw the RAG flow
+- [ ] I can explain an inverted index and BM25 in two sentences each
+- [ ] I can explain hybrid search and compute an RRF score by hand
+- [ ] I can draw the RAG flow: gaps → retrieve → prompt → validate citations → UI
+- [ ] I can explain how ES stays in sync (outbox `target`) and how to rebuild it
+- [ ] I can say what happens to each feature when ES is down
+
+
+### What broke and how it was fixed
+
+1. **Elasticsearch never became healthy on the laptop.**
+   - **Symptom:** after 15 minutes the container was still "starting". It used about 700 % CPU and about 500 MB of RAM, its last log line was "Using native vector library", and every healthcheck failed. It was not OOM-killed.
+   - **Cause:** the host, not ES. Windows had under 1 GB free. Docker's WSL VM held about 2.7 GB and the editor about 1.7 GB, so the JVM's startup work (class loading, index recovery) was paging.
+   - **Fix:** stopped everything else, shut down the WSL VM (`wsl --shutdown`) and restarted Docker Desktop. ES then ran on its own and was healthy in 43 s.
+   - **Lesson:** a JVM needs headroom beyond its `-Xmx` (metaspace, threads, OS page cache). A memory limit protects the host but doesn't make startup fast. This is why ES is behind an optional profile and every feature has a fallback.
+2. **The `/health` test failed after adding the embedder.**
+   - **Symptom:** `test_health_reports_provider` failed with `AssertionError`.
+   - **Cause:** the test compares the whole response (`==`), and `/health` gained an `embedder` field.
+   - **Fix:** updated the expected body.
+   - **Lesson:** exact-match contract tests are deliberately strict. A changed response shape should be a visible, reviewed change, also in `docs/api.md`.
+3. **An RRF unit test expected the wrong order.**
+   - **Symptom:** `expected 'a' to be 'b'`.
+   - **Cause:** the test destructured the result as if it kept input order. `rrf()` sorts by fused score, and `b` (in both lists) beats `a` (first in one list).
+   - **Fix:** `const [b, a] = rrf(...)`.
+   - **Lesson:** this is the property RRF exists for: agreement between lists beats a single first place.
+4. **A local live run with the real embedding model + ES was abandoned.**
+   - **Symptom:** `npm run migrate` → "Connection terminated due to connection timeout". The ML service with fastembed never got to listening.
+   - **Cause:** 0.4 GB free RAM with Postgres + ES + editor.
+   - **Fix:** none yet: stopped it to keep the laptop usable. What *was* verified: the 5 `elastic.test.ts` tests against a real ES 8.15.3, the full API suite (108 tests) with `TEST_ES_URL` set, and the real bge-small model test (`RUN_MODEL_TESTS=1`).
+   - **Still to do:** one browser run of `make search` on a machine with ~4 GB free, or after closing the editor.
 
 ### My notes
 

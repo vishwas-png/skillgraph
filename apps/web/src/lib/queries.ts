@@ -12,6 +12,8 @@ export const keys = {
   match: (id: string) => ["matches", id] as const, // under "matches", so invalidating the list doesn't need this
   topJobs: (resumeId: string) => ["topJobs", resumeId] as const,
   allTopJobs: ["topJobs"] as const,
+  similar: (jobId: string) => ["similar", jobId] as const,
+  allSimilar: ["similar"] as const,
 };
 
 export function useResumes() {
@@ -44,6 +46,17 @@ export function useTopJobs(resumeId: string | null) {
   });
 }
 
+export function useSimilarJobs(jobId: string) {
+  const { api } = useAuth();
+  return useQuery({ queryKey: keys.similar(jobId), queryFn: () => api.similarJobs(jobId) });
+}
+/** Advice is a mutation, not a query: each question is a new (paid) LLM call that the user
+ *  triggers, and answers are kept in the chat component's state, not in the cache. */
+export function useAskAdvice(matchId: string) {
+  const { api } = useAuth();
+  return useMutation({ mutationFn: (question: string) => api.askAdvice(matchId, question) });
+}
+
 export function useCreateResume() {
   const { api } = useAuth();
   const qc = useQueryClient();
@@ -64,6 +77,7 @@ export function useCreateJob() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: keys.jobs });
       qc.invalidateQueries({ queryKey: keys.allTopJobs }); // a new job can enter any resume's top list
+      qc.invalidateQueries({ queryKey: keys.allSimilar }); // …and any job's similar list
     },
   });
 }
@@ -87,6 +101,7 @@ export function useDeleteJob() {
       qc.invalidateQueries({ queryKey: keys.jobs });
       qc.invalidateQueries({ queryKey: keys.matches });
       qc.invalidateQueries({ queryKey: keys.allTopJobs });
+      qc.invalidateQueries({ queryKey: keys.allSimilar });
     },
   });
 }

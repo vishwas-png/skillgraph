@@ -4,7 +4,7 @@ Match a resume to a job description. An LLM extracts skills as schema-validated 
 
 [![CI](../../actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
 
-> **Status:** v1 done (Stages 0–5). Study guide: [`LEARNING.md`](LEARNING.md) / [`docs/LEARNING.pdf`](docs/LEARNING.pdf).
+> **Status:** v1 done (Stages 0–5) + Stage 6 (hybrid search, RAG gap-advice chat). Study guide: [`LEARNING.md`](LEARNING.md) / [`docs/LEARNING.pdf`](docs/LEARNING.pdf).
 
 ![Match result](docs/screenshots/match-result.png)
 
@@ -27,6 +27,8 @@ Open **http://localhost:3000**, register, add a resume (PDF or text) and a job, 
 | Neo4j browser | http://localhost:7474 | user `neo4j`, password from `.env` |
 | ML (FastAPI) | internal only (`ml:8000`) | the browser never calls it |
 
+**Search + advice chat (Stage 6, +~1 GB RAM):** `make search` starts Elasticsearch too and builds the index (`make reindex` rebuilds it from Postgres any time). Without it, "Similar jobs" ranks by shared skills and the advice chat picks notes by skill name.
+
 Stop with `make down` (data stays in named volumes). Use a real LLM: set `LLM_PROVIDER=groq`, `GROQ_API_KEY` and `GROQ_MODEL` in `.env`, then `make up` again.
 
 ## Architecture
@@ -38,9 +40,13 @@ flowchart LR
     A --> N[(Neo4j<br/>skill graph)]
     A --> M[FastAPI ML] --> L[LLM: Groq / Fake]
     A -. outbox worker .-> N
+    A --> E[(Elasticsearch<br/>optional, Stage 6)]
+    A -. outbox worker .-> E
 ```
 
 One match: the API loads both skill lists from Postgres → asks Neo4j which skills you have are related to the missing ones → `computeMatchScore` (pure function) → the LLM explains the fixed score → the result is saved as a snapshot. If Neo4j is down the score uses exact matches only; if the LLM is down the match is saved without an explanation.
+
+Stage 6: jobs are indexed in Elasticsearch (BM25 text + bge-small embeddings) through the same outbox. "Similar jobs" fuses keyword and vector results with Reciprocal Rank Fusion; the advice chat retrieves curated learning notes for your gaps and the LLM must cite them (citations are validated in code).
 
 More: [`docs/architecture.md`](docs/architecture.md) · [`docs/data-model.md`](docs/data-model.md) · [`docs/api.md`](docs/api.md) · [`docs/decisions/`](docs/decisions/) · [`docs/interview.md`](docs/interview.md)
 

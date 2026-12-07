@@ -2,9 +2,9 @@
 # Built for a 12 GB laptop: every service has a memory limit, and profiles let you start only what you need.
 #   docker compose up -d                    -> postgres only (no profile = always on)
 #   docker compose --profile graph up -d    -> + neo4j
-#   docker compose --profile app up -d      -> everything: postgres, neo4j, ml, api, web (`make up`)
-# Stage 6 will add "search" (elasticsearch).
-# Budget for everything at once: postgres 512M + neo4j 768M + ml 384M + api 384M + web 256M ≈ 2.3 GB.
+#   docker compose --profile app up -d      -> postgres, neo4j, ml, api, web (`make up`)
+#   + --profile search                      -> + elasticsearch (Stage 6, `make search`)
+# Budget: postgres 512M + neo4j 768M + ml 768M + api 384M + web 256M ≈ 2.7 GB; + elasticsearch 1G.
 
 name: skillgraph
 
@@ -74,6 +74,8 @@ services:
       LLM_PROVIDER: ${LLM_PROVIDER:-fake}   # "fake" needs no key; set groq + GROQ_API_KEY in .env
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       GROQ_MODEL: ${GROQ_MODEL:-}
+      # Stage 6: the real embedding model (baked into the image). "fake" = hashed bag-of-words.
+      EMBEDDER: ${EMBEDDER:-fastembed}
     # Internal only: the browser never calls the ML service, so no port is published.
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
@@ -84,7 +86,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 384M
+          memory: 768M   # was 384M; the ONNX embedding model needs ~250 MB more
 
   api:
     build: ./apps/api
@@ -100,6 +102,9 @@ services:
       NEO4J_URI: bolt://neo4j:7687
       NEO4J_USER: neo4j
       NEO4J_PASSWORD: ${NEO4J_PASSWORD:-skillgraph_dev}
+      # Empty = search off. `make search` sets it to http://elasticsearch:9200. Not set by default
+      # because, without Elasticsearch running, the outbox would retry search rows into 'failed'.
+      ES_URL: ${COMPOSE_ES_URL:-}
     ports:
       - "${API_PORT:-4000}:4000"
     depends_on:
@@ -146,7 +151,36 @@ services:
         limits:
           memory: 256M
 
+  # ---------------------------------------------------------------- search (Stage 6)
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.15.3
+    profiles: ["search"]
+    environment:
+      discovery.type: single-node        # no cluster to form on a laptop
+      xpack.security.enabled: "false"    # LOCAL DEV ONLY: no TLS/passwords. Never in production.
+      # Same lesson as Neo4j: pin the heap, or the JVM sizes itself from the host's RAM.
+      ES_JAVA_OPTS: -Xms512m -Xmx512m
+      # ES refuses writes when the host disk is >90 % full; a dev laptop often is. Off for dev.
+      cluster.routing.allocation.disk.threshold_enabled: "false"
+    ports:
+      - "${ES_PORT:-9200}:9200"
+    volumes:
+      - esdata:/usr/share/elasticsearch/data
+    healthcheck:
+      # yellow = usable on one node (replicas can't be placed, which is expected).
+      test: ["CMD-SHELL", "curl -fs 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s' || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 40s
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+          cpus: "2.0"
+
 # Named volumes: data survives `docker compose down` (only `down -v` deletes it).
 volumes:
   pgdata:
   neo4jdata:
+  esdata:

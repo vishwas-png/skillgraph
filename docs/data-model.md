@@ -78,7 +78,7 @@ erDiagram
 | `resume_skills` | `(resume_id, skill_id)` | Junction table. `level`/`years` live here because they describe *this person's* skill, not the skill itself. Extra index on `skill_id` for reverse lookups. |
 | `job_skills` | `(job_id, skill_id)` | `required` true → weight 2, false → weight 1. |
 | `match_results` | `id uuid` | A snapshot. `score numeric(5,4)` with CHECK 0..1. `breakdown jsonb` holds display-only data. Composite FKs `(resume_id, user_id)` and `(job_id, user_id)` make a cross-user match impossible at the DB level. |
-| `graph_outbox` | `id bigint identity` | No FK on `entity_id` on purpose (see below). Partial index on `next_run_at WHERE status = 'pending'`. |
+| `graph_outbox` | `id bigint identity` | No FK on `entity_id` on purpose (see below). Stage 6 (migration 002) adds `target` (`graph` \| `search`): one row per store, so each syncs independently. Partial index on `(target, next_run_at) WHERE status = 'pending'`. |
 | `schema_migrations` | `filename` | Created by the Stage 1 migration runner, not by a migration. |
 
 ### Delete behaviour
@@ -127,3 +127,14 @@ flowchart LR
 **What lives where:** Postgres holds everything. Neo4j holds only ids, skill names and edges, with no resume text and no emails. So the graph contains no personal data beyond opaque UUIDs.
 
 **Why `Candidate` is keyed by `resume_id` and not `user_id`:** one user can upload several resumes (e.g. backend vs ML versions), and each one is a separate skill set.
+
+## Search indices (Elasticsearch, Stage 6, optional)
+
+Derived data only: `apps/api/src/search/reindex.ts` rebuilds both indices from Postgres and `knowledge.json`.
+
+| Index | Fields | Written by |
+|---|---|---|
+| `skillgraph-jobs` | `user_id` keyword (filter), `title`/`description`/`skills` text (BM25), `vector` dense_vector 384, cosine (HNSW) | outbox worker (`target = 'search'`), `reindex.ts` |
+| `skillgraph-knowledge` | `skill` keyword, `title`/`text` text, `vector` dense_vector 384 | `reindex.ts` (from `apps/api/src/search/knowledge.json`) |
+
+Document id = the job's UUID / the note's id, so every write is an idempotent upsert. Search results are always re-checked against Postgres before they are shown.

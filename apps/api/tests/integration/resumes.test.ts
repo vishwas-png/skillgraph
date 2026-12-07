@@ -14,7 +14,13 @@ import {
 } from "../helpers.js";
 
 const db = testPool();
-const app = createApp({ config: testConfig(), db, ml: new FakeMl(), graph: new FakeGraph() });
+const app = createApp({
+  config: testConfig(),
+  db,
+  ml: new FakeMl(),
+  graph: new FakeGraph(),
+  search: null,
+});
 
 beforeEach(() => resetDb(db));
 afterAll(() => db.end());

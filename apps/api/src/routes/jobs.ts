@@ -6,6 +6,7 @@ import { parse } from "../middleware/validate.js";
 import { dedupeJobSkills } from "../services/dedupe.js";
 import { pageQuery } from "../services/pagination.js";
 import { createJob, deleteJob, getJob, listJobs } from "../services/jobService.js";
+import { similarJobs } from "../services/searchService.js";
 import { idParam } from "./params.js";
 
 const jobBody = z.object({
@@ -18,7 +19,9 @@ const jobBody = z.object({
     .max(50_000),
 });
 
-export function jobsRouter({ db, ml }: AppDeps): Router {
+const similarQuery = z.object({ limit: z.coerce.number().int().min(1).max(20).default(5) });
+
+export function jobsRouter({ db, ml, search }: AppDeps): Router {
   const router = Router();
 
   router.post("/", async (req, res) => {
@@ -41,6 +44,13 @@ export function jobsRouter({ db, ml }: AppDeps): Router {
   router.get("/:id", async (req, res) => {
     const { id } = parse(idParam, req.params, "path");
     res.json(await getJob(db, req.userId!, id));
+  });
+
+  // Stage 6: your other jobs most like this one (hybrid search, Postgres fallback).
+  router.get("/:id/similar", async (req, res) => {
+    const { id } = parse(idParam, req.params, "path");
+    const { limit } = parse(similarQuery, req.query, "query");
+    res.json(await similarJobs({ db, ml, search }, req.userId!, id, limit, req.id));
   });
 
   router.delete("/:id", async (req, res) => {

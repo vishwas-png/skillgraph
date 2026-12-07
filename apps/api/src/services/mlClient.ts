@@ -26,6 +26,26 @@ export interface MlClient {
   extract(text: string, kind: "resume" | "job", requestId: string): Promise<MlSkill[]>;
   pdfToText(file: Buffer, filename: string, requestId: string): Promise<string>;
   explain(score: number, breakdown: BreakdownItem[], requestId: string): Promise<string>;
+  /** Stage 6: one L2-normalised vector per text ("query" vs "passage" matters for bge models). */
+  embed(texts: string[], kind: "query" | "passage", requestId: string): Promise<number[][]>;
+  /** Stage 6: RAG generation. The ML service only sees passages WE retrieved. */
+  advise(input: AdviceInput, requestId: string): Promise<AdviceAnswer>;
+}
+
+export interface AdvicePassage {
+  id: string;
+  skill: string;
+  title: string;
+  text: string;
+}
+export interface AdviceInput {
+  question: string;
+  gaps: string[];
+  passages: AdvicePassage[];
+}
+export interface AdviceAnswer {
+  answer: string;
+  citations: string[];
 }
 
 const skillsResponse = z.object({
@@ -40,6 +60,12 @@ const skillsResponse = z.object({
 });
 const pdfResponse = z.object({ text: z.string(), pages: z.number() });
 const explainResponse = z.object({ explanation: z.string().min(1) });
+const embedResponse = z.object({
+  model: z.string(),
+  dim: z.number().int().positive(),
+  vectors: z.array(z.array(z.number())),
+});
+const adviceResponse = z.object({ answer: z.string().min(1), citations: z.array(z.string()) });
 
 /** Turns an ML-service error response into the API's AppError (see docs/api.md → ML error codes). */
 async function mlError(res: Response): Promise<AppError> {
@@ -140,5 +166,39 @@ export class HttpMlClient implements MlClient {
       explainResponse,
     );
     return body.explanation;
+  }
+
+  async embed(texts: string[], kind: "query" | "passage", requestId: string): Promise<number[][]> {
+    const body = await this.call(
+      "/embed",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ texts, kind }),
+      },
+      requestId,
+      embedResponse,
+    );
+    if (body.vectors.length !== texts.length) {
+      throw new AppError(
+        502,
+        "EXTRACTION_FAILED",
+        "Embedding service returned the wrong number of vectors",
+      );
+    }
+    return body.vectors;
+  }
+
+  async advise(input: AdviceInput, requestId: string): Promise<AdviceAnswer> {
+    return this.call(
+      "/advise",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      },
+      requestId,
+      adviceResponse,
+    );
   }
 }

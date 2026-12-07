@@ -1,4 +1,4 @@
-"""main.py — the FastAPI app: /health, /extract, /extract/pdf, /explain.
+"""main.py — the FastAPI app: /health, /extract, /extract/pdf, /explain, /embed, /advise.
 create_app() takes its dependencies (LLM client, normaliser) as arguments, so tests pass a
 scripted FakeLLMClient. Run locally: uvicorn app.main:app --reload --port 8000
 """
@@ -12,7 +12,9 @@ from typing import Annotated
 from fastapi import FastAPI, File, Request, UploadFile
 from fastapi.responses import JSONResponse
 
+from app.advice import advise
 from app.config import Settings
+from app.embeddings import Embedder, build_embedder
 from app.errors import FileTooLargeError, LLMInvalidOutputError, ServiceError
 from app.extraction import explain_prompt, extract_skills
 from app.llm.base import LLMClient
@@ -21,6 +23,10 @@ from app.logging_setup import configure_logging, request_id_var
 from app.normalize import Normalizer, default_normalizer
 from app.pdf import pdf_to_text
 from app.schemas import (
+    AdviceOutput,
+    AdviceRequest,
+    EmbedRequest,
+    EmbedResponse,
     ExplainRequest,
     ExplainResponse,
     ExtractRequest,
@@ -36,10 +42,12 @@ def create_app(
     settings: Settings | None = None,
     llm: LLMClient | None = None,
     normalizer: Normalizer | None = None,
+    embedder: Embedder | None = None,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
     llm = llm or build_llm(settings)
     normalizer = normalizer or default_normalizer()
+    embedder = embedder or build_embedder(settings.embedder, settings.embed_cache_dir)
     configure_logging()
 
     app = FastAPI(title="SkillGraph ML service", version="1.0.0")
@@ -79,7 +87,7 @@ def create_app(
 
     @app.get("/health")
     def health() -> dict[str, str]:
-        return {"status": "ok", "llmProvider": llm.name}
+        return {"status": "ok", "llmProvider": llm.name, "embedder": embedder.name}
 
     # Plain `def` (not async): the LLM call blocks, so FastAPI runs these in a thread pool
     # instead of freezing the event loop for every other request.
@@ -112,6 +120,15 @@ def create_app(
         if not text:
             raise LLMInvalidOutputError("LLM returned an empty explanation")
         return ExplainResponse(explanation=text[:1000])
+
+    @app.post("/embed", response_model=EmbedResponse)
+    def embed(body: EmbedRequest) -> EmbedResponse:
+        vectors = embedder.embed(body.texts, body.kind)
+        return EmbedResponse(model=embedder.name, dim=embedder.dim, vectors=vectors)
+
+    @app.post("/advise", response_model=AdviceOutput)
+    def advise_route(body: AdviceRequest) -> AdviceOutput:
+        return advise(llm, body.question, body.gaps, body.passages, settings.llm_max_retries)
 
     return app
 

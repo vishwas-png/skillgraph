@@ -1,9 +1,19 @@
-// outbox.ts — drains graph_outbox: makes Neo4j match Postgres for each changed resume/job.
-// Rows are written in the same transaction as the data (services/skills.ts → enqueueGraphSync),
-// so a committed resume is guaranteed to reach Neo4j eventually (transactional outbox, ADR 003).
+// outbox.ts — drains graph_outbox: makes Neo4j (target 'graph') and Elasticsearch (target
+// 'search', Stage 6) match Postgres for each changed resume/job. Rows are written in the same
+// transaction as the data (services/skills.ts → enqueueSync), so a committed change is
+// guaranteed to reach each store eventually (transactional outbox, ADR 003).
 import { withTransaction, type Db, type Tx } from "../db/pool.js";
 import type { GraphClient } from "../graph/graph.js";
 import { logger } from "../logger.js";
+import type { SearchClient } from "../search/search.js";
+import type { MlClient } from "../services/mlClient.js";
+
+/** Who handles each target. A missing handler = that target's rows stay pending (e.g. no
+ *  Elasticsearch on this laptop); they sync later, once a worker with that handler runs. */
+export interface OutboxHandlers {
+  graph?: GraphClient;
+  search?: { client: SearchClient; ml: MlClient };
+}
 
 export interface OutboxOptions {
   batchSize?: number;
@@ -13,6 +23,7 @@ export interface OutboxOptions {
 
 interface OutboxRow {
   id: string;
+  target: "graph" | "search";
   entity: "resume" | "job";
   entity_id: string;
   attempts: number;
@@ -31,8 +42,58 @@ export function backoffMs(attempts: number, random: () => number = Math.random):
   return Math.round(exp * (0.8 + 0.4 * random()));
 }
 
+/** The text a job is embedded from: title and skills first (they carry the most meaning), then
+ *  the description, cut to the ML service's per-text limit. Also used for similar-job queries,
+ *  so the query and the indexed documents are embedded the same way. */
+export function jobEmbeddingText(job: {
+  title: string;
+  description: string;
+  skills: string[];
+}): string {
+  return `${job.title}
+Skills: ${job.skills.join(", ")}
+${job.description}`.slice(0, 8000);
+}
+
+/** Reads the job's CURRENT state from Postgres, embeds it, and upserts it into Elasticsearch
+ *  (or deletes it if the job is gone). If embedding fails we throw → normal retry/backoff, so a
+ *  job is never silently indexed without its vector. */
+async function syncSearch(
+  tx: Tx,
+  h: NonNullable<OutboxHandlers["search"]>,
+  row: OutboxRow,
+): Promise<void> {
+  const { rows } = await tx.query<{
+    user_id: string;
+    title: string;
+    description: string;
+    skills: string[];
+  }>(
+    `SELECT j.user_id, j.title, j.description,
+            coalesce(array_agg(s.name ORDER BY s.name) FILTER (WHERE s.name IS NOT NULL), '{}')
+              AS skills
+       FROM jobs j
+       LEFT JOIN job_skills js ON js.job_id = j.id
+       LEFT JOIN skills s ON s.id = js.skill_id
+      WHERE j.id = $1
+      GROUP BY j.id`,
+    [row.entity_id],
+  );
+  const job = rows[0];
+  if (!job) return h.client.deleteJob(row.entity_id);
+  const [vector] = await h.ml.embed([jobEmbeddingText(job)], "passage", `outbox-${row.id}`);
+  await h.client.indexJob({
+    jobId: row.entity_id,
+    userId: job.user_id,
+    title: job.title,
+    description: job.description,
+    skills: job.skills,
+    vector: vector ?? null,
+  });
+}
+
 /** Reads the entity's CURRENT state from Postgres and makes the graph match it. */
-async function syncEntity(tx: Tx, graph: GraphClient, row: OutboxRow): Promise<void> {
+async function syncGraph(tx: Tx, graph: GraphClient, row: OutboxRow): Promise<void> {
   if (row.entity === "resume") {
     const exists = await tx.query("SELECT 1 FROM resumes WHERE id = $1", [row.entity_id]);
     if (exists.rowCount === 0) return graph.deleteCandidate(row.entity_id); // deleted in Postgres
@@ -71,24 +132,28 @@ async function syncEntity(tx: Tx, graph: GraphClient, row: OutboxRow): Promise<v
  */
 export async function processOutboxBatch(
   db: Db,
-  graph: GraphClient,
+  handlers: OutboxHandlers,
   opts: OutboxOptions = {},
 ): Promise<{ done: number; retried: number; failed: number }> {
   const { batchSize = 20, maxAttempts = 5, random = Math.random } = opts;
   const result = { done: 0, retried: 0, failed: 0 };
+  // Only claim rows we can actually handle; the others wait for a worker that can.
+  const targets = (["graph", "search"] as const).filter((t) => handlers[t]);
+  if (targets.length === 0) return result;
 
   await withTransaction(db, async (tx) => {
     const { rows } = await tx.query<OutboxRow>(
-      `SELECT id::text, entity, entity_id, attempts FROM graph_outbox
-        WHERE status = 'pending' AND next_run_at <= now()
+      `SELECT id::text, target, entity, entity_id, attempts FROM graph_outbox
+        WHERE status = 'pending' AND target = ANY($2::text[]) AND next_run_at <= now()
         ORDER BY next_run_at, id
         LIMIT $1
         FOR UPDATE SKIP LOCKED`,
-      [batchSize],
+      [batchSize, targets],
     );
     for (const row of rows) {
       try {
-        await syncEntity(tx, graph, row);
+        if (row.target === "graph") await syncGraph(tx, handlers.graph!, row);
+        else await syncSearch(tx, handlers.search!, row);
         await tx.query(
           `UPDATE graph_outbox SET status = 'done', attempts = attempts + 1, processed_at = now(),
                   last_error = NULL WHERE id = $1`,
@@ -107,6 +172,7 @@ export async function processOutboxBatch(
           result.failed++;
           logger.error("outbox row failed permanently", {
             id: row.id,
+            target: row.target,
             entity: row.entity,
             err: message,
           });
@@ -128,7 +194,7 @@ export async function processOutboxBatch(
 /** Polls every `intervalMs`. Returns stop(), which waits for the batch in progress to finish. */
 export function startOutboxWorker(
   db: Db,
-  graph: GraphClient,
+  handlers: OutboxHandlers,
   intervalMs: number,
 ): () => Promise<void> {
   let stopped = false;
@@ -136,7 +202,7 @@ export function startOutboxWorker(
   let running: Promise<unknown> = Promise.resolve();
 
   const tick = () => {
-    running = processOutboxBatch(db, graph)
+    running = processOutboxBatch(db, handlers)
       .then((r) => {
         if (r.done || r.retried || r.failed) logger.info("outbox batch", r);
       })

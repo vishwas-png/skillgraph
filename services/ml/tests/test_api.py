@@ -11,7 +11,11 @@ class TimeoutLLM(FakeLLMClient):
 
 
 def test_health_reports_provider(client) -> None:
-    assert client.get("/health").json() == {"status": "ok", "llmProvider": "fake"}
+    assert client.get("/health").json() == {
+        "status": "ok",
+        "llmProvider": "fake",
+        "embedder": "fake",
+    }
 
 
 def test_extract_returns_normalised_skills(client) -> None:

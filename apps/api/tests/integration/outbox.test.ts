@@ -9,7 +9,7 @@ import { bearer, RESUME_TEXT, resetDb, signUp, testConfig, testPool } from "../h
 
 const db = testPool();
 const graph = new FakeGraph();
-const app = createApp({ config: testConfig(), db, ml: new FakeMl(), graph });
+const app = createApp({ config: testConfig(), db, ml: new FakeMl(), graph, search: null });
 
 beforeEach(async () => {
   await resetDb(db);
@@ -36,7 +36,7 @@ const outbox = async () =>
 
 it("syncs a new resume into the graph and marks the row done", async () => {
   const { id } = await newResume();
-  expect(await processOutboxBatch(db, graph)).toEqual({ done: 1, retried: 0, failed: 0 });
+  expect(await processOutboxBatch(db, { graph })).toEqual({ done: 1, retried: 0, failed: 0 });
   expect(
     graph.candidates
       .get(id)
@@ -45,29 +45,29 @@ it("syncs a new resume into the graph and marks the row done", async () => {
   ).toContain("python");
   expect((await outbox())[0]).toMatchObject({ status: "done", attempts: 1, last_error: null });
   // nothing left to do: the next batch is empty
-  expect(await processOutboxBatch(db, graph)).toEqual({ done: 0, retried: 0, failed: 0 });
+  expect(await processOutboxBatch(db, { graph })).toEqual({ done: 0, retried: 0, failed: 0 });
 });
 
 it("a deleted resume is removed from the graph (the row outlives the resume)", async () => {
   const { token, id } = await newResume();
-  await processOutboxBatch(db, graph);
+  await processOutboxBatch(db, { graph });
   expect(graph.candidates.has(id)).toBe(true);
   expect((await request(app).delete(`/resumes/${id}`).set(bearer(token))).status).toBe(204);
-  await processOutboxBatch(db, graph);
+  await processOutboxBatch(db, { graph });
   expect(graph.candidates.has(id)).toBe(false);
 });
 
 it("on failure: records the error, backs off, and doesn't retry before next_run_at", async () => {
   await newResume();
   graph.down = true;
-  expect(await processOutboxBatch(db, graph)).toEqual({ done: 0, retried: 1, failed: 0 });
+  expect(await processOutboxBatch(db, { graph })).toEqual({ done: 0, retried: 1, failed: 0 });
   expect((await outbox())[0]).toMatchObject({ status: "pending", attempts: 1, later: true });
   expect((await outbox())[0].last_error).toMatch(/unavailable/);
   graph.down = false;
   // not due yet → skipped, even though Neo4j is back
-  expect(await processOutboxBatch(db, graph)).toEqual({ done: 0, retried: 0, failed: 0 });
+  expect(await processOutboxBatch(db, { graph })).toEqual({ done: 0, retried: 0, failed: 0 });
   await db.query("UPDATE graph_outbox SET next_run_at = now()"); // fast-forward time
-  expect(await processOutboxBatch(db, graph)).toEqual({ done: 1, retried: 0, failed: 0 });
+  expect(await processOutboxBatch(db, { graph })).toEqual({ done: 1, retried: 0, failed: 0 });
 });
 
 it("marks the row failed after maxAttempts and stops retrying it", async () => {
@@ -75,7 +75,7 @@ it("marks the row failed after maxAttempts and stops retrying it", async () => {
   graph.down = true;
   for (let i = 1; i <= 3; i++) {
     await db.query("UPDATE graph_outbox SET next_run_at = now()");
-    const r = await processOutboxBatch(db, graph, { maxAttempts: 3 });
+    const r = await processOutboxBatch(db, { graph }, { maxAttempts: 3 });
     expect(r).toEqual(
       i < 3 ? { done: 0, retried: 1, failed: 0 } : { done: 0, retried: 0, failed: 1 },
     );
@@ -83,14 +83,14 @@ it("marks the row failed after maxAttempts and stops retrying it", async () => {
   expect((await outbox())[0]).toMatchObject({ status: "failed", attempts: 3 });
   graph.down = false;
   await db.query("UPDATE graph_outbox SET next_run_at = now()");
-  expect(await processOutboxBatch(db, graph)).toEqual({ done: 0, retried: 0, failed: 0 });
+  expect(await processOutboxBatch(db, { graph })).toEqual({ done: 0, retried: 0, failed: 0 });
 });
 
 it("one bad row doesn't block the others in the batch", async () => {
   await newResume();
   await newResume();
   graph.failUpserts = 1; // only the first upsert fails
-  expect(await processOutboxBatch(db, graph)).toEqual({ done: 1, retried: 1, failed: 0 });
+  expect(await processOutboxBatch(db, { graph })).toEqual({ done: 1, retried: 1, failed: 0 });
 });
 
 it("FOR UPDATE SKIP LOCKED: a row locked by another worker is skipped, not waited on", async () => {
@@ -101,13 +101,13 @@ it("FOR UPDATE SKIP LOCKED: a row locked by another worker is skipped, not waite
     await other.query("SELECT id FROM graph_outbox FOR UPDATE");
     const started = Date.now();
     // "worker B" returns at once with nothing, instead of blocking until A commits
-    expect(await processOutboxBatch(db, graph)).toEqual({ done: 0, retried: 0, failed: 0 });
+    expect(await processOutboxBatch(db, { graph })).toEqual({ done: 0, retried: 0, failed: 0 });
     expect(Date.now() - started).toBeLessThan(2_000);
   } finally {
     await other.query("ROLLBACK");
     other.release();
   }
-  expect(await processOutboxBatch(db, graph)).toEqual({ done: 1, retried: 0, failed: 0 });
+  expect(await processOutboxBatch(db, { graph })).toEqual({ done: 1, retried: 0, failed: 0 });
 });
 
 describe("backoffMs", () => {

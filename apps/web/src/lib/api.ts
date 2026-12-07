@@ -1,6 +1,7 @@
 // api.ts — the ONE place the frontend talks to the API: base URL, Bearer token, JSON, and turning
 // the API's error shape {error: {code, message, details}} into an ApiError that pages can show.
 import type {
+  Advice,
   AuthResponse,
   Job,
   JobSummary,
@@ -8,6 +9,7 @@ import type {
   MatchSummary,
   Page,
   Resume,
+  SimilarJobs,
   ResumeSummary,
   TopJobs,
 } from "./types";
@@ -117,6 +119,9 @@ export function createApiClient({
       request<Match>("POST", "/matches", { resumeId, jobId }),
     getMatch: (id: string) => request<Match>("GET", `/matches/${id}`),
     listMatches: () => request<Page<MatchSummary>>("GET", "/matches?limit=50"),
+    similarJobs: (jobId: string) => request<SimilarJobs>("GET", `/jobs/${jobId}/similar?limit=5`),
+    askAdvice: (matchId: string, question: string) =>
+      request<Advice>("POST", `/matches/${matchId}/advice`, { question }),
   };
 }
 

@@ -3,6 +3,7 @@
 import type { Config } from "./config.js";
 import type { Db } from "./db/pool.js";
 import type { GraphClient } from "./graph/graph.js";
+import type { SearchClient } from "./search/search.js";
 import type { MlClient } from "./services/mlClient.js";
 
 export interface AppDeps {
@@ -10,4 +11,5 @@ export interface AppDeps {
   db: Db;
   ml: MlClient;
   graph: GraphClient;
+  search: SearchClient | null; // null = Elasticsearch not configured (ES_URL empty)
 }

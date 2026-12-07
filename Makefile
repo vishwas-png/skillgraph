@@ -2,7 +2,7 @@
 # Windows: `make` is not in Git Bash by default. Install it (`winget install ezwinports.make`)
 # or run the command shown after each target directly.
 
-.PHONY: db graph up down test seed check logs guide-pdf
+.PHONY: db graph up down search reindex test seed check logs guide-pdf
 
 db:        ## start Postgres only (~512 MB)
 	docker compose up -d --wait
@@ -14,7 +14,14 @@ up:        ## build and start the whole app (~3 GB): http://localhost:3000
 	docker compose --profile app up -d --build --wait
 
 down:      ## stop everything, keep data
-	docker compose --profile app down
+	docker compose --profile app --profile search down
+
+search:    ## Stage 6: the whole app + Elasticsearch (~3.7 GB), then (re)build the search index
+	COMPOSE_ES_URL=http://elasticsearch:9200 docker compose --profile app --profile search up -d --build --wait
+	docker compose exec api node dist/search/reindex.js
+
+reindex:   ## rebuild Elasticsearch from Postgres + the knowledge notes (idempotent)
+	docker compose exec api node dist/search/reindex.js
 
 seed:      ## Neo4j constraints + curated RELATED_TO edges (idempotent); needs `make up`
 	docker compose exec api node dist/graph/seed.js

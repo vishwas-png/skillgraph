@@ -55,3 +55,21 @@ It gives caching, request de-duplication, loading/error states and retries, and 
 
 ### Walk me through your Docker setup and CI. *(Stage 5)*
 Three multi-stage Dockerfiles: install with the lockfile first (cached layer), build, then copy only compiled code + production deps into a slim image that runs as a non-root user. Compose runs postgres, neo4j, ml, api and web with healthchecks and `depends_on: service_healthy`; the API runs migrations on start (advisory lock, so replicas are safe); the ML service isn't published to the host. CI on GitHub Actions: parallel lint → type-check → tests per service, the API against real Postgres and Neo4j service containers; then the three images are built with a layer cache.
+
+### BM25 vs vector search — when does each win? Why hybrid? *(Stage 6)*
+BM25 wins on exact, rare terms: skill names, acronyms, versions ("kubernetes", "gRPC"). Vectors win on paraphrase and meaning ("container orchestration" ≈ Kubernetes). Each misses what the other catches, so I run both and fuse them with Reciprocal Rank Fusion: score = Σ 1/(60 + rank). It uses only ranks, so the two incomparable score scales don't matter, and it needs no tuning. It's a pure function in `search/rrf.ts` with unit tests. I did it in code rather than with ES's `rrf` retriever because that retriever may need a paid tier depending on the ES version, and it can't be unit-tested.
+
+### Explain your RAG pipeline. How do you stop hallucinations? *(Stage 6)*
+1. Take the gaps from the saved match.
+2. Retrieve: hybrid search over 35 curated learning notes (question + gap skills), then RRF, then the top 4.
+3. Generate: the ML service puts the passages in tagged blocks marked as untrusted data, and asks for JSON `{answer, citations}` using only those passages.
+4. Validate: Pydantic forbids extra keys, and every citation must be one of the given ids, otherwise retry with the error (max 2 retries), then 502.
+5. The API drops any id it doesn't know and shows titles as sources.
+
+Hallucination controls: grounding, "say it's not covered", citations checked in code, low temperature. The score itself never comes from the LLM.
+
+### How do you keep Elasticsearch in sync with Postgres? *(Stage 6)*
+The same transactional outbox as Neo4j, with a `target` column. A job change writes a `graph` row and a `search` row in the same transaction. The worker claims rows with `FOR UPDATE SKIP LOCKED`, reads the job's *current* state, embeds it and upserts by id (idempotent). It backs off on failure and dead-letters after 5 attempts. Targets are independent: an ES outage doesn't touch graph sync (there's a test for that). Reads are re-checked against Postgres, so a stale index can't show deleted or foreign jobs. And `reindex.ts` rebuilds ES from scratch, so losing the index never loses data. In production I'd reindex into a new index and swap an alias for zero downtime.
+
+### Why Elasticsearch and not pgvector? *(ADR 007)*
+Honest answer: pgvector would also work and removes a service. I chose ES for proper BM25 relevance (analysers, field boosts) plus kNN in one query engine, and to learn it. ES is optional in this app (it falls back to Postgres), so it's also the first thing I'd drop if I had to cut a database.

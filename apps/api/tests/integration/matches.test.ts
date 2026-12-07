@@ -18,7 +18,7 @@ import {
 const db = testPool();
 const ml = new FakeMl();
 const graph = new FakeGraph();
-const app = createApp({ config: testConfig(), db, ml, graph });
+const app = createApp({ config: testConfig(), db, ml, graph, search: null });
 
 beforeEach(async () => {
   await resetDb(db);
@@ -148,7 +148,7 @@ it("top jobs for a resume: ranked by the real score, with a Postgres fallback wh
       "Required: React and JavaScript. Nice to have: TypeScript and Docker for local dev.",
   });
   expect(other.status).toBe(201);
-  await processOutboxBatch(db, graph); // sync resume + both jobs into the (fake) graph
+  await processOutboxBatch(db, { graph }); // sync resume + both jobs into the (fake) graph
 
   const top = await request(app)
     .get(`/resumes/${user.resumeId}/top-jobs?limit=5`)

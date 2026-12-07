@@ -17,7 +17,8 @@
     "lint": "eslint . && prettier --check .",
     "format": "prettier --write .",
     "test": "vitest run",
-    "test:unit": "vitest run tests/unit"
+    "test:unit": "vitest run tests/unit",
+    "search:seed": "tsx --env-file-if-exists=../../.env src/search/reindex.ts"
   },
   "dependencies": {
     "bcrypt": "^6.0.0",
