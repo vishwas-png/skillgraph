@@ -42,6 +42,7 @@
 | Dec 6 | 4 | done: web 14 unit tests passed; lint/typecheck/build clean; full flow verified once in headless Chrome | |
 | Dec 7 | 5 | done: 3 images build; `make up` healthy in ~1 min; browser flow passes against the containers (graph online, 82 %); 183 tests pass locally (API 86, ML 83, web 14). CI workflow written but NOT yet run on GitHub (no remote) | |
 | Dec 7 | 6 | done: API 108 tests passed against a real Elasticsearch 8.15.3 (incl. 5 real-ES tests); the Neo4j test file was not re-run (Neo4j off); ML 100 passed + real bge-small test; web 15 passed. NOT done: a live browser run of `make search` (laptop RAM), and the ML Docker image with the baked model was not rebuilt | RRF by hand; ES mapping fields |
+| Dec 8 | CI | first GitHub Actions run green (run 48079325431): API (incl. real Postgres, Neo4j, Elasticsearch), ML, web, and all 3 Docker images incl. the ML image with the baked embedding model. Still not done: a live browser run of `make search` | |
 
 ---
 
@@ -2376,6 +2377,7 @@ _(Claude Code fills this in: files to open, in order, starting from the entry po
    - **Cause:** 0.4 GB free RAM with Postgres + ES + editor.
    - **Fix:** none yet: stopped it to keep the laptop usable. What *was* verified: the 5 `elastic.test.ts` tests against a real ES 8.15.3, the full API suite (108 tests) with `TEST_ES_URL` set, and the real bge-small model test (`RUN_MODEL_TESTS=1`).
    - **Still to do:** one browser run of `make search` on a machine with ~4 GB free, or after closing the editor.
+   - **Update (Dec 8):** the first CI run on GitHub Actions passed: the API tests ran against a real Elasticsearch and Neo4j there, and the ML Docker image with the baked model built. Only the browser run is still open.
 
 ### My notes
 
